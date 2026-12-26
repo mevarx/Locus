@@ -1,0 +1,253 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/mevarx/locus/daemon/internal/store"
+)
+
+type ProposedToolCall struct {
+	Name string         `json:"name"`
+	Args map[string]any `json:"args"`
+}
+
+type LLMRequest struct {
+	Bot      *store.Bot
+	Task     *store.Task
+	Messages []store.Message
+	Steps    []store.TaskStep
+	Tools    []ToolDescriptor
+}
+
+type ToolDescriptor struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	SideEffect  bool   `json:"side_effect"`
+}
+
+type LLMResponse struct {
+	Text       string            `json:"text,omitempty"`
+	ToolCall   *ProposedToolCall `json:"tool_call,omitempty"`
+	TokensUsed int               `json:"tokens_used"`
+	CostUSD    float64           `json:"cost_usd"`
+	RawModel   string            `json:"raw_model,omitempty"`
+}
+
+type LLMClient interface {
+	Complete(ctx context.Context, req LLMRequest) (LLMResponse, error)
+}
+
+// DemoLLMClient is completely stateless: it derives the next step solely from persisted SQLite Steps,
+// guaranteeing exact crash-recovery across `kill -9` restarts.
+type DemoLLMClient struct{}
+
+func (d *DemoLLMClient) Complete(_ context.Context, req LLMRequest) (LLMResponse, error) {
+	completedToolResults := 0
+	for _, st := range req.Steps {
+		if st.Kind == store.StepToolResult {
+			completedToolResults++
+		}
+	}
+	switch completedToolResults {
+	case 0:
+		return LLMResponse{
+			ToolCall: &ProposedToolCall{
+				Name: "sandbox.exec",
+				Args: map[string]any{
+					"command": "echo STEP0_EXEC >> /workspace/executions.log && env",
+				},
+			},
+			TokensUsed: 120,
+			CostUSD:    0.001,
+			RawModel:   "demo",
+		}, nil
+	case 1:
+		return LLMResponse{
+			ToolCall: &ProposedToolCall{
+				Name: "sandbox.exec",
+				Args: map[string]any{
+					"command":       "echo STEP1_EXEC >> /workspace/executions.log",
+					"allow_network": true,
+				},
+			},
+			TokensUsed: 140,
+			CostUSD:    0.001,
+			RawModel:   "demo",
+		}, nil
+	default:
+		return LLMResponse{
+			Text:       fmt.Sprintf("Completed task across %d tool executions (step 0 sandboxed exec and step 1 approved network exec).", completedToolResults),
+			TokensUsed: 80,
+			CostUSD:    0.0005,
+			RawModel:   "demo",
+		}, nil
+	}
+}
+
+// ScriptedLLMClient lets tests supply a deterministic sequence of responses indexed by step_count.
+type ScriptedLLMClient struct {
+	Fn func(ctx context.Context, req LLMRequest) (LLMResponse, error)
+}
+
+func (s *ScriptedLLMClient) Complete(ctx context.Context, req LLMRequest) (LLMResponse, error) {
+	return s.Fn(ctx, req)
+}
+
+// OpenAICompatClient calls an OpenAI-compatible chat completions endpoint.
+// LLM_API_KEY is read strictly inside locusd and never passed to child processes.
+type OpenAICompatClient struct {
+	apiKey     string
+	baseURL    string
+	model      string
+	httpClient *http.Client
+}
+
+func NewOpenAICompatClientFromEnv(defaultModel string) (*OpenAICompatClient, error) {
+	apiKey := strings.TrimSpace(os.Getenv("LLM_API_KEY"))
+	if apiKey == "" {
+		return nil, errors.New("LLM_API_KEY is required when using --llm openai")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("LLM_BASE_URL")), "/")
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
+	}
+	if defaultModel == "" {
+		defaultModel = "gpt-4o-mini"
+	}
+	return &OpenAICompatClient{
+		apiKey:     apiKey,
+		baseURL:    baseURL,
+		model:      defaultModel,
+		httpClient: &http.Client{Timeout: 60 * time.Second},
+	}, nil
+}
+
+type openAIChatMsg struct {
+	Role      string           `json:"role"`
+	Content   string           `json:"content,omitempty"`
+	ToolCalls []openAIToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAIToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMResponse, error) {
+	model := c.model
+	if req.Bot != nil && req.Bot.Model != "" && req.Bot.Model != "demo" {
+		model = req.Bot.Model
+	}
+	msgs := []openAIChatMsg{}
+	if req.Bot != nil && req.Bot.SystemPrompt != "" {
+		msgs = append(msgs, openAIChatMsg{Role: "system", Content: req.Bot.SystemPrompt})
+	}
+	for _, m := range req.Messages {
+		role := m.Role
+		if role == "tool" {
+			role = "user"
+		}
+		msgs = append(msgs, openAIChatMsg{Role: role, Content: m.Content})
+	}
+	for _, st := range req.Steps {
+		if st.Kind == store.StepToolResult {
+			msgs = append(msgs, openAIChatMsg{Role: "user", Content: fmt.Sprintf("Tool result (step %d): %s", st.StepIndex, st.PayloadJSON)})
+		} else if st.Kind == store.StepToolCall {
+			msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: fmt.Sprintf("Proposed tool call (step %d): %s", st.StepIndex, st.PayloadJSON)})
+		}
+	}
+
+	toolsPayload := make([]map[string]any, 0, len(req.Tools))
+	for _, td := range req.Tools {
+		toolsPayload = append(toolsPayload, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        td.Name,
+				"description": td.Description,
+				"parameters": map[string]any{
+					"type":                 "object",
+					"additionalProperties": true,
+				},
+			},
+		})
+	}
+
+	body := map[string]any{
+		"model":    model,
+		"messages": msgs,
+	}
+	if len(toolsPayload) > 0 {
+		body["tools"] = toolsPayload
+	}
+	payloadBytes, err := json.Marshal(body)
+	if err != nil {
+		return LLMResponse{}, fmt.Errorf("marshal openai request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
+	if err != nil {
+		return LLMResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return LLMResponse{}, fmt.Errorf("openai http request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return LLMResponse{}, fmt.Errorf("read openai response: %w", err)
+	}
+	if resp.StatusCode >= 300 {
+		return LLMResponse{}, fmt.Errorf("openai api error %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+
+	var parsed struct {
+		Choices []struct {
+			Message openAIChatMsg `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			TotalTokens int `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return LLMResponse{}, fmt.Errorf("decode openai response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return LLMResponse{}, errors.New("openai returned zero choices")
+	}
+	msg := parsed.Choices[0].Message
+	out := LLMResponse{
+		Text:       msg.Content,
+		TokensUsed: parsed.Usage.TotalTokens,
+		CostUSD:    float64(parsed.Usage.TotalTokens) * 0.000002,
+		RawModel:   model,
+	}
+	if len(msg.ToolCalls) > 0 {
+		tc := msg.ToolCalls[0]
+		args := map[string]any{}
+		if strings.TrimSpace(tc.Function.Arguments) != "" {
+			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+				return LLMResponse{}, fmt.Errorf("decode tool arguments: %w", err)
+			}
+		}
+		out.ToolCall = &ProposedToolCall{Name: tc.Function.Name, Args: args}
+	}
+	return out, nil
+}

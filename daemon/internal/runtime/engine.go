@@ -1,0 +1,729 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mevarx/locus/daemon/internal/policy"
+	"github.com/mevarx/locus/daemon/internal/store"
+)
+
+type Config struct {
+	Workers int
+	Logger  *slog.Logger
+}
+
+type Engine struct {
+	store    *store.Store
+	llm      LLMClient
+	registry *Registry
+	reviewer policy.AutoReviewer
+	logger   *slog.Logger
+	workers  int
+
+	queue  chan string
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu        sync.Mutex
+	active    map[string]context.CancelFunc
+	inQueue   map[string]bool
+	started   bool
+	stopping  bool
+	closeOnce sync.Once
+}
+
+func NewEngine(st *store.Store, llm LLMClient, reg *Registry, reviewer policy.AutoReviewer, cfg Config) *Engine {
+	workers := cfg.Workers
+	if workers <= 0 {
+		workers = 2
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Engine{
+		store:    st,
+		llm:      llm,
+		registry: reg,
+		reviewer: reviewer,
+		logger:   logger,
+		workers:  workers,
+		queue:    make(chan string, 128),
+		active:   make(map[string]context.CancelFunc),
+		inQueue:  make(map[string]bool),
+	}
+}
+
+func (e *Engine) Start(parent context.Context) error {
+	e.mu.Lock()
+	if e.started {
+		e.mu.Unlock()
+		return nil
+	}
+	e.ctx, e.cancel = context.WithCancel(parent)
+	e.started = true
+	e.mu.Unlock()
+
+	for i := 0; i < e.workers; i++ {
+		e.wg.Add(1)
+		go e.workerLoop()
+	}
+	return e.RecoverOnStartup(e.ctx)
+}
+
+func (e *Engine) Stop() {
+	e.closeOnce.Do(func() {
+		e.mu.Lock()
+		e.stopping = true
+		cancel := e.cancel
+		for _, c := range e.active {
+			c()
+		}
+		e.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		e.wg.Wait()
+	})
+}
+
+// RecoverOnStartup re-enqueues interrupted queued/running tasks while leaving
+// waiting_approval and waiting_takeover tasks parked at their exact checkpoints.
+func (e *Engine) RecoverOnStartup(ctx context.Context) error {
+	tasks, err := e.store.ListTasks(ctx, "", store.TaskQueued, store.TaskRunning)
+	if err != nil {
+		return fmt.Errorf("recover tasks: %w", err)
+	}
+	for _, t := range tasks {
+		if t.Status == store.TaskRunning {
+			if err := e.store.UpdateTaskStatus(ctx, t.ID, store.TaskQueued); err != nil {
+				return err
+			}
+			t.Status = store.TaskQueued
+			e.emitTaskState(ctx, &t, "")
+		}
+		e.enqueue(t.ID)
+	}
+	return nil
+}
+
+func (e *Engine) SubmitChat(ctx context.Context, threadID, botID, text string) (*store.Task, error) {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		threadID = "default"
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		botID = store.DefaultBotID
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, errors.New("chat text is required")
+	}
+	if _, err := e.store.GetBot(ctx, botID); err != nil {
+		return nil, fmt.Errorf("bot %q: %w", botID, err)
+	}
+	if _, err := e.store.InsertMessage(ctx, &store.Message{
+		ThreadID: threadID,
+		BotID:    botID,
+		Role:     "user",
+		Content:  text,
+	}); err != nil {
+		return nil, err
+	}
+	task, err := e.store.CreateTask(ctx, &store.Task{
+		BotID:      botID,
+		ThreadID:   threadID,
+		Status:     store.TaskQueued,
+		MaxSteps:   25,
+		MaxCostUSD: 1.0,
+	})
+	if err != nil {
+		return nil, err
+	}
+	e.emitTaskState(ctx, task, "")
+	e.enqueue(task.ID)
+	return task, nil
+}
+
+func (e *Engine) DecideApproval(ctx context.Context, approvalID, decision, editedArgsJSON string) (*store.Approval, error) {
+	if editedArgsJSON != "" {
+		canon, err := policy.CanonicalJSON(editedArgsJSON)
+		if err != nil {
+			return nil, fmt.Errorf("invalid edited_args json: %w", err)
+		}
+		editedArgsJSON = canon
+	}
+	ap, err := e.store.DecideApproval(ctx, approvalID, decision, editedArgsJSON)
+	if err != nil {
+		return nil, err
+	}
+	task, err := e.store.GetTask(ctx, ap.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Status == store.TaskWaitingApproval {
+		if err := e.store.UpdateTaskStatus(ctx, task.ID, store.TaskQueued); err != nil {
+			return nil, err
+		}
+		task.Status = store.TaskQueued
+		e.emitTaskState(ctx, task, "")
+		e.enqueue(task.ID)
+	}
+	return ap, nil
+}
+
+func (e *Engine) CancelTask(ctx context.Context, taskID string) error {
+	task, err := e.store.GetTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if cancel, ok := e.active[taskID]; ok {
+		cancel()
+	}
+	e.mu.Unlock()
+
+	if err := e.store.UpdateTaskStatus(ctx, taskID, store.TaskCancelled); err != nil {
+		return err
+	}
+	task.Status = store.TaskCancelled
+	e.emitTaskState(ctx, task, "")
+	return nil
+}
+
+func (e *Engine) enqueue(taskID string) {
+	e.mu.Lock()
+	if e.stopping || e.inQueue[taskID] {
+		e.mu.Unlock()
+		return
+	}
+	e.inQueue[taskID] = true
+	e.mu.Unlock()
+
+	go func() {
+		select {
+		case e.queue <- taskID:
+		case <-e.ctx.Done():
+			e.mu.Lock()
+			delete(e.inQueue, taskID)
+			e.mu.Unlock()
+		}
+	}()
+}
+
+func (e *Engine) workerLoop() {
+	defer e.wg.Done()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case taskID := <-e.queue:
+			e.mu.Lock()
+			delete(e.inQueue, taskID)
+			taskCtx, taskCancel := context.WithCancel(e.ctx)
+			e.active[taskID] = taskCancel
+			e.mu.Unlock()
+
+			if err := e.runTask(taskCtx, taskID); err != nil && !errors.Is(err, context.Canceled) {
+				e.logger.Error("task execution failed", "task_id", taskID, "err", err)
+			}
+
+			taskCancel()
+			e.mu.Lock()
+			delete(e.active, taskID)
+			e.mu.Unlock()
+		}
+	}
+}
+
+func (e *Engine) runTask(ctx context.Context, taskID string) error {
+	task, err := e.store.GetTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if task.Status == store.TaskCancelled || task.Status == store.TaskCompleted || task.Status == store.TaskFailed {
+		return nil
+	}
+	if task.Status == store.TaskWaitingApproval || task.Status == store.TaskWaitingTakeover {
+		return nil
+	}
+	if err := e.store.UpdateTaskStatus(ctx, taskID, store.TaskRunning); err != nil {
+		return err
+	}
+	task.Status = store.TaskRunning
+	e.emitTaskState(ctx, task, "")
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		task, err = e.store.GetTask(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if task.Status == store.TaskCancelled {
+			return nil
+		}
+		bot, err := e.store.GetBot(ctx, task.BotID)
+		if err != nil {
+			return e.failTask(ctx, task, err.Error())
+		}
+		steps, err := e.store.ListTaskSteps(ctx, taskID)
+		if err != nil {
+			return e.failTask(ctx, task, err.Error())
+		}
+
+		stepIndex := task.StepCount
+		var llmStep, callStep, resStep *store.TaskStep
+		for i := range steps {
+			if steps[i].StepIndex != stepIndex {
+				continue
+			}
+			switch steps[i].Kind {
+			case store.StepLLM:
+				llmStep = &steps[i]
+			case store.StepToolCall:
+				callStep = &steps[i]
+			case store.StepToolResult:
+				resStep = &steps[i]
+			}
+		}
+
+		// Recovery case 1: tool_result already committed before crash.
+		if resStep != nil {
+			next := stepIndex + 1
+			if err := e.store.UpdateTaskProgress(ctx, task.ID, next, task.TokensUsed, task.CostUSD); err != nil {
+				return err
+			}
+			task.StepCount = next
+			e.emitTaskState(ctx, task, "")
+			continue
+		}
+
+		// Recovery case 2: tool_call exists without tool_result — DO NOT re-call LLM!
+		if callStep != nil {
+			var tc ProposedToolCall
+			if err := json.Unmarshal([]byte(callStep.PayloadJSON), &tc); err != nil {
+				return e.failTask(ctx, task, fmt.Sprintf("corrupt tool_call step %d: %v", stepIndex, err))
+			}
+			ap, err := e.store.GetApprovalForStep(ctx, task.ID, stepIndex)
+			if err == nil {
+				switch ap.Status {
+				case store.ApprovalPending:
+					if task.Status != store.TaskWaitingApproval {
+						if uErr := e.store.UpdateTaskStatus(ctx, task.ID, store.TaskWaitingApproval); uErr != nil {
+							return uErr
+						}
+						task.Status = store.TaskWaitingApproval
+						e.emitTaskState(ctx, task, "")
+					}
+					return nil
+				case store.ApprovalRejected, store.ApprovalExpired:
+					resultJSON, _ := json.Marshal(map[string]any{
+						"rejected": true,
+						"decision": ap.Status,
+						"tool":     tc.Name,
+					})
+					if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, string(resultJSON)); err != nil {
+						return err
+					}
+					continue
+				case store.ApprovalApproved:
+					effectiveArgs := tc.Args
+					if ap.EditedArgsJSON != nil && strings.TrimSpace(*ap.EditedArgsJSON) != "" {
+						edited := map[string]any{}
+						if err := json.Unmarshal([]byte(*ap.EditedArgsJSON), &edited); err != nil {
+							return e.failTask(ctx, task, fmt.Sprintf("invalid edited args: %v", err))
+						}
+						effectiveArgs = edited
+					}
+					done, err := e.evaluateAndExecuteTool(ctx, task, bot, stepIndex, tc.Name, effectiveArgs, true)
+					if err != nil {
+						return e.failTask(ctx, task, err.Error())
+					}
+					if !done {
+						return nil
+					}
+					continue
+				}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return e.failTask(ctx, task, err.Error())
+			}
+
+			// No approval record yet: re-evaluate through policy + idempotency key (may cache-hit or create ASK).
+			done, err := e.evaluateAndExecuteTool(ctx, task, bot, stepIndex, tc.Name, tc.Args, false)
+			if err != nil {
+				return e.failTask(ctx, task, err.Error())
+			}
+			if !done {
+				return nil
+			}
+			continue
+		}
+
+		// Recovery case 3: LLM step already committed without a tool_call (final response) or incomplete.
+		if llmStep != nil {
+			var resp LLMResponse
+			if err := json.Unmarshal([]byte(llmStep.PayloadJSON), &resp); err != nil {
+				return e.failTask(ctx, task, fmt.Sprintf("corrupt llm step %d: %v", stepIndex, err))
+			}
+			if resp.ToolCall == nil {
+				return e.completeTaskWithText(ctx, task, stepIndex, resp.Text)
+			}
+			callJSON, err := json.Marshal(resp.ToolCall)
+			if err != nil {
+				return e.failTask(ctx, task, err.Error())
+			}
+			if err := e.recordStepAndEmit(ctx, task, stepIndex, store.StepToolCall, string(callJSON)); err != nil {
+				return err
+			}
+			done, err := e.evaluateAndExecuteTool(ctx, task, bot, stepIndex, resp.ToolCall.Name, resp.ToolCall.Args, false)
+			if err != nil {
+				return e.failTask(ctx, task, err.Error())
+			}
+			if !done {
+				return nil
+			}
+			continue
+		}
+
+		// Fresh step: check budgets before calling LLM.
+		if task.StepCount >= task.MaxSteps {
+			return e.failTask(ctx, task, fmt.Sprintf("step budget exceeded (%d/%d)", task.StepCount, task.MaxSteps))
+		}
+		if task.CostUSD >= task.MaxCostUSD {
+			return e.failTask(ctx, task, fmt.Sprintf("cost budget exceeded ($%.4f/$%.4f)", task.CostUSD, task.MaxCostUSD))
+		}
+
+		msgs, err := e.store.ListMessages(ctx, task.ThreadID, 100)
+		if err != nil {
+			return e.failTask(ctx, task, err.Error())
+		}
+		resp, err := e.llm.Complete(ctx, LLMRequest{
+			Bot:      bot,
+			Task:     task,
+			Messages: msgs,
+			Steps:    steps,
+			Tools:    e.registry.Descriptors(),
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return e.failTask(ctx, task, fmt.Sprintf("llm error: %v", err))
+		}
+
+		task.TokensUsed += resp.TokensUsed
+		task.CostUSD += resp.CostUSD
+		if err := e.store.UpdateTaskProgress(ctx, task.ID, stepIndex, task.TokensUsed, task.CostUSD); err != nil {
+			return err
+		}
+
+		llmPayload, _ := json.Marshal(resp)
+		if err := e.recordStepAndEmit(ctx, task, stepIndex, store.StepLLM, string(llmPayload)); err != nil {
+			return err
+		}
+
+		if resp.ToolCall == nil {
+			return e.completeTaskWithText(ctx, task, stepIndex, resp.Text)
+		}
+
+		callPayload, _ := json.Marshal(resp.ToolCall)
+		if err := e.recordStepAndEmit(ctx, task, stepIndex, store.StepToolCall, string(callPayload)); err != nil {
+			return err
+		}
+
+		done, err := e.evaluateAndExecuteTool(ctx, task, bot, stepIndex, resp.ToolCall.Name, resp.ToolCall.Args, false)
+		if err != nil {
+			return e.failTask(ctx, task, err.Error())
+		}
+		if !done {
+			return nil
+		}
+	}
+}
+
+// evaluateAndExecuteTool returns (true, nil) when the step completed and the loop should continue,
+// or (false, nil) when the task is parked waiting for approval.
+func (e *Engine) evaluateAndExecuteTool(
+	ctx context.Context,
+	task *store.Task,
+	bot *store.Bot,
+	stepIndex int,
+	toolName string,
+	args map[string]any,
+	hasApprovedGrant bool,
+) (bool, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	canonArgs, err := policy.CanonicalJSON(args)
+	if err != nil {
+		return false, fmt.Errorf("canonicalize args: %w", err)
+	}
+	idemKey := policy.ComputeIdempotencyKey(task.ID, stepIndex, toolName, canonArgs)
+
+	var cached *store.IdempotencyRecord
+	if rec, err := e.store.GetIdempotencyKey(ctx, idemKey); err == nil {
+		cached = rec
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+
+	tool, exists := e.registry.Get(toolName)
+	var meta policy.ToolMeta
+	if exists {
+		meta = tool.Meta()
+	} else {
+		meta = policy.ToolMeta{Name: toolName, DefaultAction: policy.DecisionBlock}
+	}
+
+	eval := policy.Evaluate(policy.EvaluationInput{
+		Task:             task,
+		Bot:              bot,
+		Tool:             meta,
+		Args:             args,
+		CanonicalArgs:    canonArgs,
+		CachedResult:     cached,
+		HasApprovedGrant: hasApprovedGrant,
+	})
+
+	switch eval.Decision {
+	case policy.DecisionCached:
+		if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, eval.CachedResultJSON); err != nil {
+			return false, err
+		}
+		return true, nil
+
+	case policy.DecisionBlock:
+		resJSON, _ := json.Marshal(map[string]any{
+			"blocked": true,
+			"tool":    toolName,
+			"reason":  eval.Reason,
+		})
+		if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, string(resJSON)); err != nil {
+			return false, err
+		}
+		return true, nil
+
+	case policy.DecisionAsk:
+		var verdict, note *string
+		if eval.NeedsAutoReview && e.reviewer != nil {
+			rev, revErr := e.reviewer.Review(ctx, policy.ReviewRequest{
+				UserGoal:         task.ThreadID,
+				CustomRules:      bot.PolicyRulesJSON,
+				ProposedToolCall: toolName,
+				Args:             args,
+				Tainted:          task.Tainted,
+			})
+			if revErr == nil && (rev.Verdict == "PASS" || rev.Verdict == "WARN" || rev.Verdict == "BLOCK") {
+				v := rev.Verdict
+				n := rev.Note
+				verdict = &v
+				note = &n
+			}
+		}
+		ap, err := e.store.CreateApproval(ctx, &store.Approval{
+			TaskID:        task.ID,
+			StepIndex:     stepIndex,
+			ToolName:      toolName,
+			ArgsJSON:      canonArgs,
+			Tainted:       task.Tainted,
+			ReviewVerdict: verdict,
+			ReviewNote:    note,
+			Status:        store.ApprovalPending,
+			ExpiresAt:     time.Now().UTC().Add(24 * time.Hour),
+		})
+		if err != nil {
+			return false, err
+		}
+		if err := e.store.UpdateTaskStatus(ctx, task.ID, store.TaskWaitingApproval); err != nil {
+			return false, err
+		}
+		task.Status = store.TaskWaitingApproval
+		_, _ = e.store.AppendEvent(ctx, "approval.request", task.ThreadID, map[string]any{
+			"approval_id":    ap.ID,
+			"task_id":        task.ID,
+			"bot_id":         task.BotID,
+			"thread_id":      task.ThreadID,
+			"step_index":     stepIndex,
+			"tool_name":      ap.ToolName,
+			"args":           args,
+			"tainted":        ap.Tainted,
+			"review_verdict": ap.ReviewVerdict,
+			"review_note":    ap.ReviewNote,
+			"reason":         eval.Reason,
+			"expires_at":     ap.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		})
+		e.emitTaskState(ctx, task, "")
+		return false, nil
+
+	case policy.DecisionAllow:
+		if !exists {
+			resJSON, _ := json.Marshal(map[string]any{"error": fmt.Sprintf("unknown tool %q", toolName)})
+			if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, string(resJSON)); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+
+		existing, acquired, err := e.store.AcquireIdempotencyKey(ctx, idemKey)
+		if err != nil {
+			return false, err
+		}
+		if !acquired {
+			if existing != nil && existing.Status == store.IdempotencyDone {
+				resJSON := "{}"
+				if existing.ResultJSON != nil {
+					resJSON = *existing.ResultJSON
+				}
+				if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, resJSON); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			return false, fmt.Errorf("idempotency key %s is already in_flight; refusing duplicate execution", idemKey)
+		}
+
+		out, execErr := tool.Execute(ctx, bot, args)
+		if meta.UntrustedSource || out.Untrusted {
+			if err := e.store.MarkTaskTainted(ctx, task.ID); err != nil {
+				return false, err
+			}
+			task.Tainted = true
+		}
+
+		if execErr != nil {
+			errPayload := map[string]any{
+				"error":     execErr.Error(),
+				"tool":      toolName,
+				"untrusted": meta.UntrustedSource || out.Untrusted,
+			}
+			if out.Data != nil {
+				errPayload["data"] = out.Data
+			}
+			b, _ := json.Marshal(errPayload)
+			_ = e.store.FailIdempotencyKey(ctx, idemKey, string(b))
+			if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, string(b)); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+
+		resultPayload := map[string]any{
+			"tool":      toolName,
+			"data":      out.Data,
+			"untrusted": meta.UntrustedSource || out.Untrusted,
+		}
+		resBytes, _ := json.Marshal(resultPayload)
+		resJSON := string(resBytes)
+		if err := e.store.CompleteIdempotencyKey(ctx, idemKey, resJSON); err != nil {
+			return false, err
+		}
+		if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, resJSON); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	return false, fmt.Errorf("unhandled policy decision %q", eval.Decision)
+}
+
+func (e *Engine) completeTaskWithText(ctx context.Context, task *store.Task, stepIndex int, text string) error {
+	if _, err := e.store.InsertMessage(ctx, &store.Message{
+		ThreadID: task.ThreadID,
+		BotID:    task.BotID,
+		TaskID:   task.ID,
+		Role:     "assistant",
+		Content:  text,
+	}); err != nil {
+		return err
+	}
+	_, _ = e.store.AppendEvent(ctx, "chat.chunk", task.ThreadID, map[string]any{
+		"thread_id": task.ThreadID,
+		"bot_id":    task.BotID,
+		"task_id":   task.ID,
+		"text":      text,
+		"done":      true,
+	})
+	next := stepIndex + 1
+	if err := e.store.UpdateTaskProgress(ctx, task.ID, next, task.TokensUsed, task.CostUSD); err != nil {
+		return err
+	}
+	if err := e.store.UpdateTaskStatus(ctx, task.ID, store.TaskCompleted); err != nil {
+		return err
+	}
+	task.StepCount = next
+	task.Status = store.TaskCompleted
+	e.emitTaskState(ctx, task, "")
+	return nil
+}
+
+func (e *Engine) commitToolResultAndAdvance(ctx context.Context, task *store.Task, stepIndex int, resultJSON string) error {
+	if err := e.recordStepAndEmit(ctx, task, stepIndex, store.StepToolResult, resultJSON); err != nil {
+		return err
+	}
+	next := stepIndex + 1
+	if err := e.store.UpdateTaskProgress(ctx, task.ID, next, task.TokensUsed, task.CostUSD); err != nil {
+		return err
+	}
+	task.StepCount = next
+	e.emitTaskState(ctx, task, "")
+	return nil
+}
+
+func (e *Engine) recordStepAndEmit(ctx context.Context, task *store.Task, stepIndex int, kind, payloadJSON string) error {
+	if err := e.store.RecordStep(ctx, store.TaskStep{
+		TaskID:      task.ID,
+		StepIndex:   stepIndex,
+		Kind:        kind,
+		PayloadJSON: payloadJSON,
+	}); err != nil {
+		return err
+	}
+	var payloadObj any
+	if err := json.Unmarshal([]byte(payloadJSON), &payloadObj); err != nil {
+		payloadObj = map[string]any{"raw": payloadJSON}
+	}
+	_, _ = e.store.AppendEvent(ctx, "step.event", task.ThreadID, map[string]any{
+		"task_id":    task.ID,
+		"thread_id":  task.ThreadID,
+		"step_index": stepIndex,
+		"kind":       kind,
+		"payload":    payloadObj,
+	})
+	return nil
+}
+
+func (e *Engine) failTask(ctx context.Context, task *store.Task, reason string) error {
+	_ = e.store.UpdateTaskStatus(ctx, task.ID, store.TaskFailed)
+	task.Status = store.TaskFailed
+	e.emitTaskState(ctx, task, reason)
+	return errors.New(reason)
+}
+
+func (e *Engine) emitTaskState(ctx context.Context, task *store.Task, errMsg string) {
+	payload := map[string]any{
+		"task_id":     task.ID,
+		"bot_id":      task.BotID,
+		"thread_id":   task.ThreadID,
+		"status":      task.Status,
+		"tainted":     task.Tainted,
+		"step_count":  task.StepCount,
+		"max_steps":   task.MaxSteps,
+		"tokens_used": task.TokensUsed,
+		"cost_usd":    task.CostUSD,
+	}
+	if errMsg != "" {
+		payload["error"] = errMsg
+	}
+	_, _ = e.store.AppendEvent(ctx, "task.state", task.ThreadID, payload)
+}

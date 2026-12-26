@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://locus.dev/schemas/locus.v1/pairing_qr.schema.json",
+  "title": "Locus v1 TOFU Pairing QR Payload",
+  "description": "JSON payload rendered as a QR code by `locus pair` for single-use Noise_IK device pairing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "transport", "vm_pubkey", "pair_token"],
+  "properties": {
+    "v": {
+      "type": "string",
+      "const": "locus.v1"
+    },
+    "transport": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^wss://.+/v1/ws$"
+    },
+    "vm_pubkey": {
+      "type": "string",
+      "minLength": 32,
+      "description": "Base64-encoded Ed25519 public key of locusd."
+    },
+    "pair_token": {
+      "type": "string",
+      "minLength": 16,
+      "description": "Single-use pairing token valid for 120 seconds."
+    }
+  }
+}

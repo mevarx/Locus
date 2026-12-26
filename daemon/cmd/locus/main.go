@@ -1,0 +1,361 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mevarx/locus/daemon/internal/ipc"
+	"github.com/mevarx/locus/daemon/internal/runtime"
+	"github.com/mevarx/locus/daemon/internal/sandbox"
+	"github.com/mevarx/locus/daemon/internal/store"
+	"github.com/mevarx/locus/daemon/internal/tui"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	sub := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch sub {
+	case "serve":
+		err = cmdServe(args)
+	case "tui":
+		err = cmdTUI(args)
+	case "doctor":
+		err = cmdDoctor(args)
+	case "pair":
+		err = cmdPair(args)
+	case "devices":
+		err = cmdDevices(args)
+	case "auth":
+		fmt.Println("Gmail OAuth (`locus auth gmail`) is scheduled for Milestone 2.")
+	case "-h", "--help", "help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n", sub)
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "locus %s: %v\n", sub, err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Println("Usage: locus <command> [flags]")
+	fmt.Println("Commands: serve, tui, doctor, pair, devices, auth")
+}
+
+func defaultDataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "/var/lib/locus"
+	}
+	return filepath.Join(home, ".local", "share", "locus")
+}
+
+func defaultDBPath() string {
+	return filepath.Join(defaultDataDir(), "locus.db")
+}
+
+func defaultWorkspaceRoot() string {
+	return filepath.Join(defaultDataDir(), "bots")
+}
+
+func cmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+	sockFlag := fs.String("socket", "", "Unix domain socket path")
+	wsRoot := fs.String("workspace-root", defaultWorkspaceRoot(), "Root directory for bot workspaces")
+	llmMode := fs.String("llm", "", "LLM backend: openai or demo (defaults to openai if LLM_API_KEY is set, else demo)")
+	model := fs.String("model", "gpt-4o-mini", "Default LLM model")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, *dbPath)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer st.Close()
+
+	if _, err := st.EnsureDefaultBot(ctx, *wsRoot); err != nil {
+		return fmt.Errorf("ensure default bot: %w", err)
+	}
+
+	runner, probe := sandbox.NewRunner(ctx, logger)
+	logger.Info("sandbox initialized", "mode", probe.Mode, "bwrap_available", probe.BwrapAvailable)
+
+	mode := strings.ToLower(strings.TrimSpace(*llmMode))
+	if mode == "" {
+		if strings.TrimSpace(os.Getenv("LLM_API_KEY")) != "" {
+			mode = "openai"
+		} else {
+			mode = "demo"
+			logger.Info("LLM_API_KEY unset; running in deterministic demo LLM mode")
+		}
+	}
+
+	var llmClient runtime.LLMClient
+	switch mode {
+	case "demo":
+		llmClient = &runtime.DemoLLMClient{}
+	case "openai":
+		c, err := runtime.NewOpenAICompatClientFromEnv(*model)
+		if err != nil {
+			return err
+		}
+		llmClient = c
+	default:
+		return fmt.Errorf("invalid --llm mode %q (want openai or demo)", mode)
+	}
+
+	reg := runtime.NewRegistry()
+	runtime.RegisterBuiltinTools(reg, runner)
+
+	eng := runtime.NewEngine(st, llmClient, reg, nil, runtime.Config{
+		Workers: 2,
+		Logger:  logger,
+	})
+	if err := eng.Start(ctx); err != nil {
+		return fmt.Errorf("start engine: %w", err)
+	}
+	defer eng.Stop()
+
+	sockPath := ipc.ResolveSocketPath(*sockFlag)
+	srv := ipc.NewServer(sockPath, st, eng, logger)
+	if err := srv.Listen(); err != nil {
+		return err
+	}
+	logger.Info("locusd listening", "socket", sockPath, "db", *dbPath, "llm", mode)
+
+	if err := srv.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	logger.Info("locusd stopped cleanly")
+	return nil
+}
+
+func cmdTUI(args []string) error {
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	sockFlag := fs.String("socket", "", "Unix domain socket path")
+	threadID := fs.String("thread", "default", "Thread ID to view")
+	botID := fs.String("bot", store.DefaultBotID, "Bot ID to target")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	sockPath := ipc.ResolveSocketPath(*sockFlag)
+	return tui.Run(sockPath, *threadID, *botID)
+}
+
+func cmdDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path to test")
+	sockFlag := fs.String("socket", "", "Unix socket path whose parent directory is checked")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	healthy := true
+
+	// 1. Bubblewrap probe.
+	runner, probe := sandbox.NewRunner(ctx, nil)
+	if probe.BwrapAvailable {
+		fmt.Printf("[OK] bwrap: available (%s)\n", probe.BwrapPath)
+	} else {
+		fmt.Printf("[WARN] bwrap: unavailable (%s); using restricted subprocess fallback\n", probe.Reason)
+	}
+
+	// 2. Secret isolation check.
+	if err := sandbox.CheckSecretIsolation(ctx, runner); err != nil {
+		fmt.Printf("[FAIL] secret_isolation: %v\n", err)
+		healthy = false
+	} else {
+		fmt.Println("[OK] secret_isolation: host canary stripped from sandbox")
+	}
+
+	// 3. SQLite WAL read/write check.
+	st, err := store.Open(ctx, *dbPath)
+	if err != nil {
+		fmt.Printf("[FAIL] sqlite_wal: open failed: %v\n", err)
+		healthy = false
+	} else {
+		mode, mErr := st.JournalMode(ctx)
+		_, eErr := st.AppendEvent(ctx, "doctor.check", "doctor", map[string]any{"ts": time.Now().UTC().Format(time.RFC3339)})
+		_ = st.Close()
+		if mErr != nil || mode != "wal" || eErr != nil {
+			fmt.Printf("[FAIL] sqlite_wal: mode=%q mErr=%v eErr=%v\n", mode, mErr, eErr)
+			healthy = false
+		} else {
+			fmt.Printf("[OK] sqlite_wal: journal_mode=%s (%s)\n", mode, *dbPath)
+		}
+	}
+
+	// 4. Socket directory permissions check.
+	sockPath := ipc.ResolveSocketPath(*sockFlag)
+	sockDir := filepath.Dir(sockPath)
+	if err := os.MkdirAll(sockDir, 0o750); err != nil {
+		fmt.Printf("[FAIL] socket_dir: %v\n", err)
+		healthy = false
+	} else {
+		f, err := os.CreateTemp(sockDir, ".locus-doc-*")
+		if err != nil {
+			fmt.Printf("[FAIL] socket_dir: %s not writable: %v\n", sockDir, err)
+			healthy = false
+		} else {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+			fmt.Printf("[OK] socket_dir: writable (%s)\n", sockDir)
+		}
+	}
+
+	// 5. Memory usage check.
+	var ms goruntime.MemStats
+	goruntime.ReadMemStats(&ms)
+	rssLine := ""
+	if data, err := os.ReadFile("/proc/self/status"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "VmRSS:") {
+				rssLine = strings.TrimSpace(strings.TrimPrefix(line, "VmRSS:"))
+				break
+			}
+		}
+	}
+	fmt.Printf("[OK] memory: go_alloc_mib=%.2f vm_rss=%s\n", float64(ms.Alloc)/(1024*1024), rssLine)
+
+	if !healthy {
+		return errors.New("doctor checks failed")
+	}
+	return nil
+}
+
+func cmdPair(args []string) error {
+	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (identity stored alongside)")
+	transport := fs.String("transport", "wss://vm.tailnet.ts.net/v1/ws", "Public WSS transport URL")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	idPath := filepath.Join(filepath.Dir(*dbPath), "vm_identity.json")
+	if err := os.MkdirAll(filepath.Dir(idPath), 0o700); err != nil {
+		return err
+	}
+
+	var pubB64 string
+	if raw, err := os.ReadFile(idPath); err == nil {
+		var saved struct {
+			PubKey string `json:"ed25519_pubkey"`
+		}
+		if json.Unmarshal(raw, &saved) == nil && saved.PubKey != "" {
+			pubB64 = saved.PubKey
+		}
+	}
+	if pubB64 == "" {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return err
+		}
+		pubB64 = base64.StdEncoding.EncodeToString(pub)
+		raw, _ := json.MarshalIndent(map[string]any{
+			"ed25519_pubkey":  pubB64,
+			"ed25519_privkey": base64.StdEncoding.EncodeToString(priv),
+			"created_at":      time.Now().UTC().Format(time.RFC3339),
+		}, "", "  ")
+		if err := os.WriteFile(idPath, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	tok := make([]byte, 16)
+	if _, err := rand.Read(tok); err != nil {
+		return err
+	}
+	payload, _ := json.MarshalIndent(map[string]any{
+		"v":          "locus.v1",
+		"transport":  *transport,
+		"vm_pubkey":  pubB64,
+		"pair_token": base64.RawURLEncoding.EncodeToString(tok),
+	}, "", "  ")
+	fmt.Println(string(payload))
+	fmt.Println("Note: Live Noise_IK WebSocket pairing server is scheduled for Milestone 5.")
+	return nil
+}
+
+func cmdDevices(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: locus devices <list|revoke <device_id>> [--db <path>]")
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("devices", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+
+	var targetID string
+	rest := args[1:]
+	if action == "revoke" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		targetID = rest[0]
+		rest = rest[1:]
+	}
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	switch action {
+	case "list":
+		devs, err := st.ListPairedDevices(ctx)
+		if err != nil {
+			return err
+		}
+		if len(devs) == 0 {
+			fmt.Println("No paired devices.")
+			return nil
+		}
+		for _, d := range devs {
+			state := "active"
+			if d.RevokedAt != nil {
+				state = "revoked at " + d.RevokedAt.UTC().Format(time.RFC3339)
+			}
+			fmt.Printf("%s\t%s\t%s\n", d.DeviceID, d.Name, state)
+		}
+		return nil
+	case "revoke":
+		if targetID == "" {
+			return errors.New("usage: locus devices revoke <device_id> [--db <path>]")
+		}
+		if err := st.RevokePairedDevice(ctx, targetID); err != nil {
+			return err
+		}
+		fmt.Printf("Revoked device %s\n", targetID)
+		return nil
+	default:
+		return fmt.Errorf("unknown devices action %q (want list or revoke)", action)
+	}
+}
