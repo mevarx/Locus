@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://locus.dev/schemas/locus.v1/server_messages.schema.json",
+  "title": "Locus v1 Server Messages",
+  "description": "Server-to-client WebSocket envelopes inside the Noise_IK E2EE tunnel.",
+  "type": "object",
+  "required": ["seq", "kind", "ts", "payload"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 0 },
+    "kind": { "type": "string" },
+    "ts": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "kind": { "const": "sync.catchup" },
+        "payload": {
+          "type": "object",
+          "required": ["last_seen_seq", "events"],
+          "properties": {
+            "last_seen_seq": { "type": "integer", "minimum": 0 },
+            "events": { "type": "array", "items": { "type": "object" } },
+            "bots": { "type": "array", "items": { "type": "object" } },
+            "tasks": { "type": "array", "items": { "type": "object" } },
+            "pending_approvals": { "type": "array", "items": { "type": "object" } },
+            "messages": { "type": "array", "items": { "type": "object" } }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "chat.chunk" },
+        "payload": {
+          "type": "object",
+          "required": ["thread_id", "text", "done"],
+          "properties": {
+            "thread_id": { "type": "string" },
+            "bot_id": { "type": "string" },
+            "task_id": { "type": "string" },
+            "text": { "type": "string" },
+            "done": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "task.state" },
+        "payload": {
+          "type": "object",
+          "required": ["task_id", "bot_id", "thread_id", "status", "tainted", "step_count", "max_steps"],
+          "properties": {
+            "task_id": { "type": "string" },
+            "bot_id": { "type": "string" },
+            "thread_id": { "type": "string" },
+            "status": {
+              "type": "string",
+              "enum": ["queued", "running", "waiting_approval", "waiting_takeover", "completed", "failed", "cancelled"]
+            },
+            "tainted": { "type": "boolean" },
+            "step_count": { "type": "integer", "minimum": 0 },
+            "max_steps": { "type": "integer", "minimum": 1 },
+            "tokens_used": { "type": "integer", "minimum": 0 },
+            "cost_usd": { "type": "number", "minimum": 0 },
+            "error": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "step.event" },
+        "payload": {
+          "type": "object",
+          "required": ["task_id", "step_index", "kind", "payload"],
+          "properties": {
+            "task_id": { "type": "string" },
+            "thread_id": { "type": "string" },
+            "step_index": { "type": "integer", "minimum": 0 },
+            "kind": { "type": "string", "enum": ["llm", "tool_call", "tool_result"] },
+            "payload": { "type": "object" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "approval.request" },
+        "payload": {
+          "type": "object",
+          "required": ["approval_id", "task_id", "step_index", "tool_name", "args", "tainted", "expires_at"],
+          "properties": {
+            "approval_id": { "type": "string" },
+            "task_id": { "type": "string" },
+            "bot_id": { "type": "string" },
+            "thread_id": { "type": "string" },
+            "step_index": { "type": "integer", "minimum": 0 },
+            "tool_name": { "type": "string" },
+            "args": { "type": "object" },
+            "tainted": { "type": "boolean" },
+            "review_verdict": { "type": ["string", "null"], "enum": ["PASS", "WARN", "BLOCK", null] },
+            "review_note": { "type": ["string", "null"] },
+            "expires_at": { "type": "string", "format": "date-time" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "takeover.request" },
+        "payload": {
+          "type": "object",
+          "required": ["task_id", "reason"],
+          "properties": {
+            "task_id": { "type": "string" },
+            "bot_id": { "type": "string" },
+            "thread_id": { "type": "string" },
+            "reason": { "type": "string" },
+            "url": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "secret.form" },
+        "payload": {
+          "type": "object",
+          "required": ["form_id", "task_id", "label", "fields"],
+          "properties": {
+            "form_id": { "type": "string" },
+            "task_id": { "type": "string" },
+            "label": { "type": "string" },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "label"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "label": { "type": "string" },
+                  "masked": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "browser.frame" },
+        "payload": {
+          "type": "object",
+          "required": ["task_id", "url", "jpeg_base64"],
+          "properties": {
+            "task_id": { "type": "string" },
+            "url": { "type": "string" },
+            "jpeg_base64": { "type": "string" },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "routine.degraded" },
+        "payload": {
+          "type": "object",
+          "required": ["routine_id", "bot_id", "consecutive_zero_inputs"],
+          "properties": {
+            "routine_id": { "type": "string" },
+            "bot_id": { "type": "string" },
+            "consecutive_zero_inputs": { "type": "integer", "minimum": 3 },
+            "reason": { "type": "string" }
+          }
+        }
+      }
+    }
+  ]
+}

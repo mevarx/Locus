@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://locus.dev/schemas/locus.v1/client_messages.schema.json",
+  "title": "Locus v1 Client Messages",
+  "description": "Client-to-server WebSocket frames inside the Noise_IK E2EE tunnel.",
+  "type": "object",
+  "required": ["kind", "payload"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 0 },
+    "kind": { "type": "string" },
+    "ts": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "kind": { "const": "sync.request" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["last_seen_seq"],
+          "properties": {
+            "last_seen_seq": { "type": "integer", "minimum": 0 },
+            "thread_id": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "chat.send" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["thread_id", "bot_id", "text"],
+          "properties": {
+            "thread_id": { "type": "string", "minLength": 1 },
+            "bot_id": { "type": "string", "minLength": 1 },
+            "text": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "approval.decide" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["approval_id", "decision"],
+          "properties": {
+            "approval_id": { "type": "string", "minLength": 1 },
+            "decision": { "type": "string", "enum": ["allow_once", "always_allow", "reject"] },
+            "edited_args": { "type": "object" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "secret.submit" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["form_id", "value"],
+          "properties": {
+            "form_id": { "type": "string", "minLength": 1 },
+            "value": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "task.cancel" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["task_id"],
+          "properties": {
+            "task_id": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "browser.stream" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "browser.input" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "enum": ["tap", "type", "scroll"] },
+            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+            "y": { "type": "number", "minimum": 0, "maximum": 1 },
+            "text": { "type": "string" },
+            "dx": { "type": "number" },
+            "dy": { "type": "number" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": { "const": "browser.record" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {
+            "action": { "type": "string", "enum": ["start", "stop"] },
+            "skill_name": { "type": "string" }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://locus.dev/schemas/locus.v1/browserd_messages.schema.json",
+  "title": "Locus v1 browserd NDJSON Messages",
+  "description": "NDJSON stdio commands and responses between locusd and the Camoucat browserd worker.",
+  "type": "object",
+  "required": ["id"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "op": { "type": "string", "enum": ["open", "interact", "collect", "handoff"] },
+    "ok": { "type": "boolean" },
+    "untrusted": { "type": "boolean", "description": "Must be true whenever page/DOM content is returned." },
+    "error": { "type": "string" }
+  },
+  "oneOf": [
+    {
+      "required": ["id", "op", "url"],
+      "properties": {
+        "op": { "const": "open" },
+        "url": { "type": "string", "format": "uri" }
+      }
+    },
+    {
+      "required": ["id", "op", "action"],
+      "properties": {
+        "op": { "const": "interact" },
+        "action": { "type": "string", "enum": ["click", "type", "scroll", "key"] },
+        "element_id": { "type": "string" },
+        "value": { "type": "string" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    {
+      "required": ["id", "op", "schema", "out_file"],
+      "properties": {
+        "op": { "const": "collect" },
+        "schema": { "type": "object" },
+        "out_file": { "type": "string", "pattern": "^/workspace/artifacts/.+\\.json$" }
+      }
+    },
+    {
+      "required": ["id", "op", "reason"],
+      "properties": {
+        "op": { "const": "handoff" },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    {
+      "required": ["id", "ok", "untrusted"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "untrusted": { "const": true },
+        "url": { "type": "string" },
+        "data": { "type": "object" },
+        "out_file": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    }
+  ]
+}

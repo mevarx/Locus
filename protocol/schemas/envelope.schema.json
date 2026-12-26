@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://locus.dev/schemas/locus.v1/envelope.schema.json",
+  "title": "Locus v1 Envelope",
+  "description": "Common wire envelope for WebSocket and Unix socket NDJSON messages.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "kind", "ts", "payload"],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonic event sequence number from SQLite events.seq, or 0 for ephemeral query replies."
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}
