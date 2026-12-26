@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mevarx/locus/daemon/internal/browser"
 	"github.com/mevarx/locus/daemon/internal/ipc"
 	"github.com/mevarx/locus/daemon/internal/policy"
 	"github.com/mevarx/locus/daemon/internal/runtime"
@@ -180,6 +181,14 @@ func cmdServe(args []string) error {
 	})
 	tools.RegisterDelegateTool(reg, sandbox.NewDelegateRunner(sandbox.DelegateConfig{}))
 
+	// Plane 3 browserd (Camoucat) supervisor + single-slot mutex + recorder.
+	browserSup := browser.NewSupervisor(browser.Config{
+		Vault:  vt,
+		Logger: logger,
+	})
+	defer browserSup.Close()
+	browser.RegisterTools(reg, browserSup, st)
+
 	// Plane 4 MCP client (optional config).
 	mcpMgr := tools.NewMCPManager()
 	defer mcpMgr.Close()
@@ -214,6 +223,7 @@ func cmdServe(args []string) error {
 
 	sockPath := ipc.ResolveSocketPath(*sockFlag)
 	srv := ipc.NewServer(sockPath, st, eng, logger)
+	srv.SetBrowser(browserSup)
 	if err := srv.Listen(); err != nil {
 		return err
 	}

@@ -229,4 +229,48 @@ func TestPairedDevicesRevoke(t *testing.T) {
 	}
 }
 
+func TestSkillsCRUD(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	sk, err := s.SaveSkill(ctx, &Skill{
+		Name:         "login_flow",
+		Source:       "recorded",
+		StepsJSON:    `[{"op":"open","url":"https://example.com"}]`,
+		MarkdownSpec: "# login_flow\n1. open https://example.com\n",
+	})
+	if err != nil {
+		t.Fatalf("SaveSkill: %v", err)
+	}
+
+	gotByID, err := s.GetSkill(ctx, sk.ID)
+	if err != nil || gotByID.Name != "login_flow" {
+		t.Fatalf("GetSkill by id failed: %+v err=%v", gotByID, err)
+	}
+	gotByName, err := s.GetSkill(ctx, "login_flow")
+	if err != nil || gotByName.ID != sk.ID {
+		t.Fatalf("GetSkill by name failed: %+v err=%v", gotByName, err)
+	}
+
+	sk.MarkdownSpec = "# login_flow v2\n"
+	if _, err := s.SaveSkill(ctx, sk); err != nil {
+		t.Fatalf("SaveSkill update: %v", err)
+	}
+	list, err := s.ListSkills(ctx)
+	if err != nil || len(list) != 1 || list[0].MarkdownSpec != "# login_flow v2\n" {
+		t.Fatalf("ListSkills mismatch: %+v err=%v", list, err)
+	}
+
+	if err := s.DeleteSkill(ctx, sk.ID); err != nil {
+		t.Fatalf("DeleteSkill: %v", err)
+	}
+	if _, err := s.GetSkill(ctx, sk.ID); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
 func strPtr(s string) *string { return &s }

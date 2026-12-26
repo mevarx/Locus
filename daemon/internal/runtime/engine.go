@@ -210,6 +210,24 @@ func (e *Engine) CancelTask(ctx context.Context, taskID string) error {
 	return nil
 }
 
+// ResumeTakeover unparks a task in waiting_takeover so it continues from its exact step_count.
+func (e *Engine) ResumeTakeover(ctx context.Context, taskID string) error {
+	task, err := e.store.GetTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if task.Status != store.TaskWaitingTakeover {
+		return fmt.Errorf("task %s is not in waiting_takeover (status=%s)", taskID, task.Status)
+	}
+	if err := e.store.UpdateTaskStatus(ctx, task.ID, store.TaskQueued); err != nil {
+		return err
+	}
+	task.Status = store.TaskQueued
+	e.emitTaskState(ctx, task, "")
+	e.enqueue(task.ID)
+	return nil
+}
+
 func (e *Engine) enqueue(taskID string) {
 	e.mu.Lock()
 	if e.stopping || e.inQueue[taskID] {
@@ -667,6 +685,30 @@ func (e *Engine) evaluateAndExecuteTool(
 		}
 		if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, resJSON); err != nil {
 			return false, err
+		}
+		if out.RequestTakeover {
+			if err := e.store.UpdateTaskStatus(ctx, task.ID, store.TaskWaitingTakeover); err != nil {
+				return false, err
+			}
+			task.Status = store.TaskWaitingTakeover
+			_, _ = e.store.AppendEvent(ctx, "takeover.request", task.ThreadID, map[string]any{
+				"task_id":   task.ID,
+				"bot_id":    task.BotID,
+				"thread_id": task.ThreadID,
+				"reason":    out.TakeoverReason,
+				"url":       out.TakeoverURL,
+			})
+			if out.SecretFormID != "" {
+				// Metadata ONLY — zero secret values ever enter events or SQLite.
+				_, _ = e.store.AppendEvent(ctx, "secret.form", task.ThreadID, map[string]any{
+					"form_id": out.SecretFormID,
+					"task_id": task.ID,
+					"label":   out.SecretFormLabel,
+					"fields":  out.SecretFormFields,
+				})
+			}
+			e.emitTaskState(ctx, task, "")
+			return false, nil
 		}
 		return true, nil
 	}

@@ -276,6 +276,7 @@ func (s *Store) EnsureDefaultBot(ctx context.Context, workspaceRoot string) (*Bo
 		"git.clone", "git.push", "github.create_pr",
 		"gmail.read", "gmail.send", "gmail.trash",
 		"delegate.cli",
+		"browser.open", "browser.interact", "browser.collect", "browser.handoff", "browser.replay_skill",
 	})
 	rules, _ := json.Marshal([]map[string]any{})
 	bot = &Bot{
@@ -1105,4 +1106,86 @@ func (s *Store) ListMemories(ctx context.Context, scope string) ([]Memory, error
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// --- Skills ---
+
+func (s *Store) SaveSkill(ctx context.Context, sk *Skill) (*Skill, error) {
+	if sk.ID == "" {
+		sk.ID = "skill-" + uuid.NewString()
+	}
+	if sk.Source == "" {
+		sk.Source = "recorded"
+	}
+	if sk.StepsJSON == "" {
+		sk.StepsJSON = "[]"
+	}
+	now := time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO skills (id, name, source, steps_json, markdown_spec, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			source = excluded.source,
+			steps_json = excluded.steps_json,
+			markdown_spec = excluded.markdown_spec,
+			updated_at = excluded.updated_at
+	`, sk.ID, sk.Name, sk.Source, sk.StepsJSON, sk.MarkdownSpec, formatTime(now))
+	if err != nil {
+		return nil, fmt.Errorf("save skill: %w", err)
+	}
+	sk.UpdatedAt = now
+	return sk, nil
+}
+
+func (s *Store) GetSkill(ctx context.Context, idOrName string) (*Skill, error) {
+	var sk Skill
+	var updated any
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, source, steps_json, markdown_spec, updated_at
+		FROM skills WHERE id = ? OR name = ?
+		ORDER BY updated_at DESC LIMIT 1
+	`, idOrName, idOrName).Scan(&sk.ID, &sk.Name, &sk.Source, &sk.StepsJSON, &sk.MarkdownSpec, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get skill: %w", err)
+	}
+	sk.UpdatedAt = parseTime(updated)
+	return &sk, nil
+}
+
+func (s *Store) ListSkills(ctx context.Context) ([]Skill, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, source, steps_json, markdown_spec, updated_at
+		FROM skills ORDER BY updated_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list skills: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Skill
+	for rows.Next() {
+		var sk Skill
+		var updated any
+		if err := rows.Scan(&sk.ID, &sk.Name, &sk.Source, &sk.StepsJSON, &sk.MarkdownSpec, &updated); err != nil {
+			return nil, fmt.Errorf("scan skill: %w", err)
+		}
+		sk.UpdatedAt = parseTime(updated)
+		out = append(out, sk)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteSkill(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete skill: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

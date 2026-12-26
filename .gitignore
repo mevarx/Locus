@@ -3,3 +3,5 @@ bin/
 *.db-wal
 *.db-shm
 *.sock
+__pycache__/
+*.pyc
