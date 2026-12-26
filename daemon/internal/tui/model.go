@@ -28,6 +28,7 @@ type PendingApprovalView struct {
 	Tainted       bool            `json:"tainted"`
 	ReviewVerdict *string         `json:"review_verdict,omitempty"`
 	ReviewNote    *string         `json:"review_note,omitempty"`
+	DiffStat      string          `json:"diff_stat,omitempty"`
 	RawArgs       json.RawMessage `json:"-"`
 }
 
@@ -511,6 +512,9 @@ func (m Model) View() string {
 				}
 				b.WriteString(fmt.Sprintf("%s%s tool=%s task=%s step=%d%s%s\n", cursor, ap.ID, ap.ToolName, ap.TaskID, ap.StepIndex, taint, review))
 				b.WriteString(fmt.Sprintf("     args: %s\n", ap.ArgsJSON))
+				if ap.DiffStat != "" {
+					b.WriteString(fmt.Sprintf("     diff: %s\n", strings.ReplaceAll(ap.DiffStat, "\n", " | ")))
+				}
 			}
 		}
 		b.WriteString("\n[j/k: select | a: allow_once | A: always_allow | x: reject | Tab: chat | r: reconnect | q: quit]\n")
