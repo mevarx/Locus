@@ -11,7 +11,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -347,8 +346,9 @@ fun LocusHeroEmptyState(
                 contentDescription = "Locus zero-trust emblem",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(144.dp)
-                    .clip(CircleShape),
+                    .size(136.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(28.dp)),
             )
         }
         Spacer(Modifier.height(16.dp))

@@ -1,13 +1,17 @@
-# Locus (`locus.v1`)
-
-![Protocol](https://img.shields.io/badge/protocol-locus.v1-blue)
-![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![Kotlin](https://img.shields.io/badge/Kotlin-Android%20Compose-7F52FF?logo=kotlin&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
-![Memory Cap](https://img.shields.io/badge/RAM%20cap-%E2%89%A4%201.5%20GiB-success)
-![Zero Trust](https://img.shields.io/badge/security-zero--trust-critical)
-![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
+<div align="center">
+  <img src="docs/assets/locus-logo.png" alt="Locus Logo" width="96" />
+  <h1>Locus (<code>locus.v1</code>)</h1>
+  <p>
+    <img src="https://img.shields.io/badge/protocol-locus.v1-blue" alt="Protocol" />
+    <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go" />
+    <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python" />
+    <img src="https://img.shields.io/badge/Kotlin-Android%20Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin" />
+    <img src="https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite" />
+    <img src="https://img.shields.io/badge/RAM%20cap-%E2%89%A4%201.5%20GiB-success" alt="Memory Cap" />
+    <img src="https://img.shields.io/badge/security-zero--trust-critical" alt="Zero Trust" />
+    <img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0" />
+  </p>
+</div>
 
 Locus is a self-hosted, zero-trust AI agent daemon and companion control plane built from scratch without agent frameworks or Docker-in-Docker. It runs 24/7 as an unprivileged systemd service (`locusd`) on a Linux VM with a `<= 1.5 GiB` steady-state RAM ceiling, orchestrating sandboxed tool execution, a stealth Camoucat browser worker (`browserd`), MCP tool gateways, local CLI/TUI control, and an end-to-end encrypted Android client.
 
