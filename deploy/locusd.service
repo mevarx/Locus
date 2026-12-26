@@ -1,0 +1,28 @@
+[Unit]
+Description=Locus Zero-Trust AI Agent Daemon (locus.v1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=locus
+Group=locus
+RuntimeDirectory=locus
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/locus/locus.env
+Environment=LOCUS_BROWSERD_PYTHON=/opt/locus/venv/bin/python
+Environment=LOCUS_BROWSERD_SCRIPT=/opt/locus/browserd/main.py
+ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots
+Restart=on-failure
+RestartSec=3
+
+# Hardened steady-state resource ceiling (PRD: <= 1.5 GiB RAM)
+MemoryMax=1536M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/locus /run/locus
+
+[Install]
+WantedBy=multi-user.target

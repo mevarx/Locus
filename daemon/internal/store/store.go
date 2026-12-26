@@ -1055,6 +1055,104 @@ func (s *Store) RevokePairedDevice(ctx context.Context, deviceID string) error {
 	return nil
 }
 
+func (s *Store) GetPairedDevice(ctx context.Context, deviceID string) (*PairedDevice, error) {
+	var d PairedDevice
+	var created any
+	var revoked sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT device_id, name, ed25519_pubkey, created_at, revoked_at
+		FROM paired_devices WHERE device_id = ?
+	`, deviceID).Scan(&d.DeviceID, &d.Name, &d.Ed25519Pubkey, &created, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get paired device: %w", err)
+	}
+	d.CreatedAt = parseTime(created)
+	if revoked.Valid {
+		t := parseTimeString(revoked.String)
+		d.RevokedAt = &t
+	}
+	return &d, nil
+}
+
+func (s *Store) GetPairedDeviceByPubkey(ctx context.Context, pubkey string) (*PairedDevice, error) {
+	var d PairedDevice
+	var created any
+	var revoked sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT device_id, name, ed25519_pubkey, created_at, revoked_at
+		FROM paired_devices WHERE ed25519_pubkey = ?
+	`, pubkey).Scan(&d.DeviceID, &d.Name, &d.Ed25519Pubkey, &created, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get paired device by pubkey: %w", err)
+	}
+	d.CreatedAt = parseTime(created)
+	if revoked.Valid {
+		t := parseTimeString(revoked.String)
+		d.RevokedAt = &t
+	}
+	return &d, nil
+}
+
+// CreatePairToken stores only the SHA-256 hash of a single-use pairing token (Invariant 7).
+func (s *Store) CreatePairToken(ctx context.Context, tokenHash string, expiresAt time.Time) error {
+	now := time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO pair_tokens (token_hash, expires_at, created_at) VALUES (?, ?, ?)
+	`, tokenHash, formatTime(expiresAt.UTC()), formatTime(now))
+	if err != nil {
+		return fmt.Errorf("insert pair token: %w", err)
+	}
+	return nil
+}
+
+// ConsumePairToken atomically validates and burns a single-use pairing token hash.
+func (s *Store) ConsumePairToken(ctx context.Context, tokenHash string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin consume pair token tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var expires any
+	var used sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT expires_at, used_at FROM pair_tokens WHERE token_hash = ?
+	`, tokenHash).Scan(&expires, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query pair token: %w", err)
+	}
+	if used.Valid {
+		return false, nil
+	}
+	exp := parseTime(expires)
+	now := time.Now().UTC()
+	if now.After(exp) {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE pair_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL
+	`, formatTime(now), tokenHash)
+	if err != nil {
+		return false, fmt.Errorf("burn pair token: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // --- Memories ---
 
 func isValidMemoryCategory(cat string) bool {

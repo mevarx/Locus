@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS pair_tokens (
+  token_hash TEXT PRIMARY KEY,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
