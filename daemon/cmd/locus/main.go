@@ -100,6 +100,10 @@ func cmdServe(args []string) error {
 	llmMode := fs.String("llm", "", "LLM backend: openai or demo (defaults to openai if LLM_API_KEY is set, else demo)")
 	model := fs.String("model", "gpt-4o-mini", "Default LLM model")
 	mcpConfigPath := fs.String("mcp-config", "", "Optional JSON file listing MCP servers")
+	ocURL := fs.String("openconnector-url", os.Getenv("OPEN_CONNECTOR_MCP_URL"), "Primary Open Connector MCP endpoint URL (e.g. https://api.openconnector.dev/mcp or http://localhost:3000/mcp)")
+	ocAuthHeader := fs.String("openconnector-auth-header", os.Getenv("OPEN_CONNECTOR_AUTH_HEADER"), "Header name for Open Connector API key (default: x-api-key)")
+	noOC := fs.Bool("no-openconnector", strings.TrimSpace(os.Getenv("LOCUS_DISABLE_OPENCONNECTOR")) == "1", "Disable primary Open Connector MCP gateway")
+	enableNativeGmail := fs.Bool("enable-native-gmail", false, "Register direct native Gmail tools even when Open Connector primary MCP is configured")
 	listenAddr := fs.String("listen", os.Getenv("LOCUS_LISTEN"), "Optional HTTP/WS listen address for /v1/ws (e.g. 127.0.0.1:8787)")
 	notifyURL := fs.String("notify-url", os.Getenv("LOCUS_NOTIFY_URL"), "Optional UnifiedPush/ntfy zero-payload webhook URL")
 	if err := fs.Parse(args); err != nil {
@@ -161,6 +165,28 @@ func cmdServe(args []string) error {
 	reg := runtime.NewRegistry()
 	runtime.RegisterBuiltinTools(reg, runner)
 
+	// Plane 4 primary MCP gateway (Open Connector) eliminates per-app OAuth setup (including Gmail, Slack, Linear, Notion).
+	mcpMgr := tools.NewMCPManager()
+	mcpMgr.SetSecretResolver(vt.Get)
+	defer mcpMgr.Close()
+
+	ocCfg, ocConfigured := tools.ResolveOpenConnectorConfig(tools.OpenConnectorOptions{
+		Endpoint:   *ocURL,
+		AuthHeader: *ocAuthHeader,
+		Disabled:   *noOC,
+	}, vt.Get)
+	if ocConfigured {
+		mcpMgr.TrackConfig(ocCfg)
+		connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		names, err := mcpMgr.ConnectAndRegister(connectCtx, ocCfg, reg)
+		cancel()
+		if err != nil {
+			logger.Warn("primary mcp (openconnector) deferred; run mcp.refresh when reachable", "endpoint", ocCfg.Endpoint, "err", err)
+		} else {
+			logger.Info("primary mcp (openconnector) registered", "endpoint", ocCfg.Endpoint, "tools", len(names))
+		}
+	}
+
 	// Plane 2 native connectors (credentials read exclusively from vault or host env inside locusd).
 	tools.RegisterGitHubTools(reg, tools.GitHubConfig{
 		TokenProvider: func(_ context.Context) (string, error) {
@@ -173,14 +199,22 @@ func cmdServe(args []string) error {
 			return "", errors.New("github_token not configured")
 		},
 	})
-	tools.RegisterGmailTools(reg, tools.GmailConfig{
-		TokenProvider: func(_ context.Context) (string, error) {
-			if tok, err := vt.Get("gmail_access_token"); err == nil && tok != "" {
-				return tok, nil
-			}
-			return "", errors.New("gmail_access_token not configured")
-		},
-	})
+	hasVaultGmailToken := false
+	if tok, err := vt.Get("gmail_access_token"); err == nil && strings.TrimSpace(tok) != "" {
+		hasVaultGmailToken = true
+	}
+	if !ocConfigured || *enableNativeGmail || hasVaultGmailToken {
+		tools.RegisterGmailTools(reg, tools.GmailConfig{
+			TokenProvider: func(_ context.Context) (string, error) {
+				if tok, err := vt.Get("gmail_access_token"); err == nil && tok != "" {
+					return tok, nil
+				}
+				return "", errors.New("gmail_access_token not configured")
+			},
+		})
+	} else {
+		logger.Info("native gmail tools skipped; served via primary Open Connector MCP gateway")
+	}
 	tools.RegisterDelegateTool(reg, sandbox.NewDelegateRunner(sandbox.DelegateConfig{}))
 
 	// Plane 3 browserd (Camoucat) supervisor + single-slot mutex + recorder.
@@ -191,9 +225,7 @@ func cmdServe(args []string) error {
 	defer browserSup.Close()
 	browser.RegisterTools(reg, browserSup, st)
 
-	// Plane 4 MCP client (optional config).
-	mcpMgr := tools.NewMCPManager()
-	defer mcpMgr.Close()
+	// Additional MCP servers from optional JSON config.
 	if cfgPath := strings.TrimSpace(*mcpConfigPath); cfgPath != "" {
 		raw, err := os.ReadFile(cfgPath)
 		if err != nil {
@@ -245,6 +277,7 @@ func cmdServe(args []string) error {
 		wsSrv := transport.NewWSServer(vmID, st, eng, logger)
 		wsSrv.SetBrowser(browserSup)
 		wsSrv.SetAutonomy(autonomyRunner)
+		wsSrv.SetMCP(mcpMgr, reg)
 		httpSrv := &http.Server{
 			Addr:              addr,
 			Handler:           wsSrv.Handler(),
@@ -268,6 +301,7 @@ func cmdServe(args []string) error {
 	srv := ipc.NewServer(sockPath, st, eng, logger)
 	srv.SetBrowser(browserSup)
 	srv.SetAutonomy(autonomyRunner)
+	srv.SetMCP(mcpMgr, reg)
 	if err := srv.Listen(); err != nil {
 		return err
 	}
@@ -366,6 +400,25 @@ func cmdDoctor(args []string) error {
 		}
 	}
 	fmt.Printf("[OK] memory: go_alloc_mib=%.2f vm_rss=%s\n", float64(ms.Alloc)/(1024*1024), rssLine)
+
+	// 6. Primary MCP gateway (Open Connector) check.
+	if vt, err := vault.Open(defaultVaultPath(*dbPath), ""); err != nil {
+		fmt.Printf("[WARN] primary_mcp (openconnector): vault unavailable: %v\n", err)
+	} else {
+		ocCfg, configured := tools.ResolveOpenConnectorConfig(tools.OpenConnectorOptions{}, vt.Get)
+		if !configured {
+			fmt.Println("[INFO] primary_mcp (openconnector): not configured (run 'locus auth openconnector' to enable Gmail, GitHub, Slack, Linear, Notion via one MCP gateway)")
+		} else {
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			discovered, pErr := tools.ProbeOpenConnector(probeCtx, ocCfg, vt.Get)
+			cancel()
+			if pErr != nil {
+				fmt.Printf("[WARN] primary_mcp (openconnector): configured (%s) but unreachable: %v\n", ocCfg.Endpoint, pErr)
+			} else {
+				fmt.Printf("[OK] primary_mcp (openconnector): connected (%s, %d tools)\n", ocCfg.Endpoint, len(discovered))
+			}
+		}
+	}
 
 	if !healthy {
 		return errors.New("doctor checks failed")
@@ -524,16 +577,125 @@ func cmdVault(args []string) error {
 }
 
 func cmdAuth(args []string) error {
-	if len(args) == 0 || args[0] != "gmail" {
-		return errors.New("usage: locus auth gmail [--vault <path>] [--db <path>] [--token-stdin]")
+	if len(args) == 0 {
+		return errors.New("usage: locus auth <openconnector|gmail> [flags]")
 	}
+	switch args[0] {
+	case "openconnector":
+		return cmdAuthOpenConnector(args[1:])
+	case "gmail":
+		return cmdAuthGmail(args[1:])
+	default:
+		return fmt.Errorf("unknown auth target %q (want openconnector or gmail)", args[0])
+	}
+}
+
+func cmdAuthOpenConnector(args []string) error {
+	fs := flag.NewFlagSet("auth openconnector", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (vault defaults alongside)")
+	vaultPath := fs.String("vault", "", "Encrypted vault file path")
+	endpoint := fs.String("url", "", "Open Connector MCP endpoint URL")
+	cloud := fs.Bool("cloud", false, "Use Open Connector Cloud ("+tools.OpenConnectorCloudEndpoint+")")
+	selfHosted := fs.Bool("self-hosted", false, "Use local self-hosted Open Connector ("+tools.OpenConnectorLocalEndpoint+")")
+	authHeader := fs.String("auth-header", "x-api-key", "API key header name for headless MCP authentication")
+	apiKeyStdin := fs.Bool("api-key-stdin", false, "Read Open Connector Project API key from stdin into encrypted vault")
+	verify := fs.Bool("verify", false, "Probe the configured Open Connector MCP endpoint and report discovered tool count")
+	clear := fs.Bool("clear", false, "Remove stored Open Connector settings from the encrypted vault")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	vp := strings.TrimSpace(*vaultPath)
+	if vp == "" {
+		vp = defaultVaultPath(*dbPath)
+	}
+	vt, err := vault.Open(vp, "")
+	if err != nil {
+		return err
+	}
+
+	if *clear {
+		for _, k := range []string{tools.VaultKeyOpenConnectorURL, tools.VaultKeyOpenConnectorAPIKey, tools.VaultKeyOpenConnectorAuthHeader} {
+			_ = vt.Delete(k)
+		}
+		fmt.Println("Cleared Open Connector configuration from vault.")
+		return nil
+	}
+
+	targetURL := strings.TrimSpace(*endpoint)
+	if *cloud && *selfHosted {
+		return errors.New("cannot specify both --cloud and --self-hosted")
+	}
+	if *cloud {
+		targetURL = tools.OpenConnectorCloudEndpoint
+	} else if *selfHosted {
+		targetURL = tools.OpenConnectorLocalEndpoint
+	}
+
+	changed := false
+	if targetURL != "" {
+		if err := vt.Set(tools.VaultKeyOpenConnectorURL, targetURL); err != nil {
+			return err
+		}
+		fmt.Printf("Stored %s=%s in encrypted vault.\n", tools.VaultKeyOpenConnectorURL, targetURL)
+		changed = true
+	}
+
+	hdr := strings.TrimSpace(*authHeader)
+	if hdr != "" && (changed || *apiKeyStdin || hdr != "x-api-key") {
+		if err := vt.Set(tools.VaultKeyOpenConnectorAuthHeader, hdr); err != nil {
+			return err
+		}
+	}
+
+	if *apiKeyStdin {
+		var apiKey string
+		if _, err := fmt.Fscanln(os.Stdin, &apiKey); err != nil && strings.TrimSpace(apiKey) == "" {
+			return fmt.Errorf("read API key from stdin: %w", err)
+		}
+		if err := vt.Set(tools.VaultKeyOpenConnectorAPIKey, strings.TrimSpace(apiKey)); err != nil {
+			return err
+		}
+		fmt.Printf("Stored %s in encrypted vault (header: %s, value not logged).\n", tools.VaultKeyOpenConnectorAPIKey, hdr)
+		changed = true
+	}
+
+	if *verify {
+		cfg, ok := tools.ResolveOpenConnectorConfig(tools.OpenConnectorOptions{}, vt.Get)
+		if !ok {
+			return errors.New("openconnector is not configured; pass --cloud, --self-hosted, or --url")
+		}
+		probeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		discovered, err := tools.ProbeOpenConnector(probeCtx, cfg, vt.Get)
+		if err != nil {
+			return fmt.Errorf("verify %s: %w", cfg.Endpoint, err)
+		}
+		fmt.Printf("Verified Open Connector MCP gateway (%s): %d tools discovered.\n", cfg.Endpoint, len(discovered))
+		return nil
+	}
+
+	if !changed {
+		fmt.Println("Configure Open Connector as Locus's primary MCP gateway (one connection for Gmail, GitHub, Slack, Linear, Notion, and more):")
+		fmt.Printf("  Cloud:       locus auth openconnector --cloud --api-key-stdin\n")
+		fmt.Printf("  Self-hosted: locus auth openconnector --self-hosted --api-key-stdin\n")
+		fmt.Printf("  Custom URL:  locus auth openconnector --url https://your-host/mcp --api-key-stdin\n")
+		fmt.Printf("  Verify:      locus auth openconnector --verify\n")
+		fmt.Println("Link apps once in Open Connector (e.g. `oc link gmail`, `oc link github`, `oc link slack`), then run `mcp.refresh` or restart locusd.")
+		return nil
+	}
+
+	fmt.Println("Next: link apps once in Open Connector (`oc link gmail`, `oc link github`, `oc link slack`) and verify with `locus auth openconnector --verify`.")
+	return nil
+}
+
+func cmdAuthGmail(args []string) error {
 	fs := flag.NewFlagSet("auth gmail", flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (vault defaults alongside)")
 	vaultPath := fs.String("vault", "", "Encrypted vault file path")
 	tokenStdin := fs.Bool("token-stdin", false, "Read Gmail OAuth access token from stdin and save directly into encrypted vault")
 	clientID := fs.String("client-id", os.Getenv("GMAIL_CLIENT_ID"), "Google OAuth client ID")
 	redirectURI := fs.String("redirect-uri", "http://127.0.0.1:8765/callback", "OAuth redirect URI")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	vp := strings.TrimSpace(*vaultPath)
@@ -559,7 +721,8 @@ func cmdAuth(args []string) error {
 
 	if strings.TrimSpace(*clientID) == "" {
 		fmt.Printf("Gmail OAuth scope: %s (Trash only; no permanent delete).\n", tools.GmailModifyScope)
-		fmt.Println("Provide --client-id (or GMAIL_CLIENT_ID) to print an authorization URL, or pipe an access token with --token-stdin.")
+		fmt.Println("Tip: use `locus auth openconnector` to manage Gmail and all other apps through one MCP gateway.")
+		fmt.Println("Or provide --client-id (or GMAIL_CLIENT_ID) to print an authorization URL, or pipe an access token with --token-stdin.")
 		return nil
 	}
 

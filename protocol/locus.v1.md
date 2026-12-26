@@ -91,6 +91,10 @@ Every server-to-client frame on `/v1/ws` and local IPC uses the `locus.v1` envel
 | `browser.stream` | `enabled` (bool) | Enables or disables JPEG frame streaming (`0 FPS` when `false`). |
 | `browser.input` | `type` (`tap`\|`type`\|`scroll`), optional `x`, `y` (0..1), optional `text`, optional `dx`, `dy` | Forwards remote interaction during takeover. |
 | `browser.record` | `action` (`start`\|`stop`), optional `skill_name` | Controls Teach-a-Task `SKILL.md` recording. |
+| `mcp.status` | `{}` | Lists secret-free status snapshots for configured MCP servers (including primary Open Connector gateway). |
+| `mcp.refresh` | `{}` | Reconnects configured MCP servers and refreshes registered `mcp.<server>.*` tools dynamically. |
+
+> **Primary MCP Gateway:** Locus treats **Open Connector** (`https://api.openconnector.dev/mcp` or self-hosted `http://localhost:3000/mcp`) as its primary Streamable HTTP MCP gateway (`mcp.openconnector.*`). Auth keys (`OPEN_CONNECTOR_API_KEY` / vault `openconnector_api_key`) are injected strictly server-side inside `locusd` and never exposed to child processes, logs, or clients.
 
 ---
 

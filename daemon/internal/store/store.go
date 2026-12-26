@@ -278,6 +278,7 @@ func (s *Store) EnsureDefaultBot(ctx context.Context, workspaceRoot string) (*Bo
 		"delegate.cli",
 		"browser.open", "browser.interact", "browser.collect", "browser.handoff", "browser.replay_skill",
 		"bot.handoff", "memory.get", "memory.set", "memory.delete",
+		"mcp.*",
 	})
 	rules, _ := json.Marshal([]map[string]any{})
 	bot = &Bot{

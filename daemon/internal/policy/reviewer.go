@@ -86,10 +86,10 @@ func (DeterministicAutoReviewer) Review(_ context.Context, req ReviewRequest) (R
 			Note:    "Command contains destructive root deletion pattern (rm -rf /).",
 		}, nil
 	}
-	if tool == "gmail.delete" {
+	if tool == "gmail.delete" || (strings.HasPrefix(tool, "mcp.") && strings.Contains(tool, "gmail") && strings.Contains(tool, "delete") && !strings.Contains(tool, "draft")) {
 		return ReviewResult{
 			Verdict: "BLOCK",
-			Note:    "Permanent email deletion is forbidden; use gmail.trash under gmail.modify scope.",
+			Note:    "Permanent email deletion is forbidden; move messages to Trash instead (gmail.modify / trash).",
 		}, nil
 	}
 
@@ -125,7 +125,7 @@ func (DeterministicAutoReviewer) Review(_ context.Context, req ReviewRequest) (R
 	case strings.HasPrefix(tool, "mcp."):
 		return ReviewResult{
 			Verdict: "WARN",
-			Note:    truncateNote(fmt.Sprintf("External MCP write tool (%s); inspect arguments before approving.", tool), 320),
+			Note:    truncateNote(fmt.Sprintf("External MCP write tool (%s); inspect arguments before approving.%s", tool, diffSuffix), 320),
 		}, nil
 	case tool == "delegate.cli":
 		return ReviewResult{

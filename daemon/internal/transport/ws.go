@@ -23,6 +23,7 @@ import (
 	"github.com/mevarx/locus/daemon/internal/ipc"
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/store"
+	"github.com/mevarx/locus/daemon/internal/tools"
 )
 
 const PairTokenTTL = 120 * time.Second
@@ -84,6 +85,8 @@ type WSServer struct {
 	engine   *runtime.Engine
 	browser  *browser.Supervisor
 	autonomy *autonomy.Runner
+	mcpMgr   *tools.MCPManager
+	registry *runtime.Registry
 	logger   *slog.Logger
 
 	mu     sync.Mutex
@@ -112,6 +115,13 @@ func (s *WSServer) SetBrowser(sup *browser.Supervisor) {
 func (s *WSServer) SetAutonomy(ar *autonomy.Runner) {
 	s.mu.Lock()
 	s.autonomy = ar
+	s.mu.Unlock()
+}
+
+func (s *WSServer) SetMCP(mgr *tools.MCPManager, reg *runtime.Registry) {
+	s.mu.Lock()
+	s.mcpMgr = mgr
+	s.registry = reg
 	s.mu.Unlock()
 }
 
@@ -336,6 +346,8 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		bc := s.browser
 		ar := s.autonomy
+		mcpMgr := s.mcpMgr
+		reg := s.registry
 		s.mu.Unlock()
 
 		switch frame.Kind {
@@ -681,6 +693,27 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			_ = sendEnv(0, "device.revoked", map[string]any{"device_id": p.DeviceID})
+
+		case "mcp.status":
+			if mcpMgr == nil {
+				_ = sendEnv(0, "mcp.status", map[string]any{"servers": []tools.MCPServerStatus{}})
+				continue
+			}
+			_ = sendEnv(0, "mcp.status", map[string]any{"servers": mcpMgr.Status()})
+
+		case "mcp.refresh":
+			if mcpMgr == nil || reg == nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "mcp manager not configured"})
+				continue
+			}
+			refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			statuses, err := mcpMgr.Refresh(refreshCtx, reg)
+			cancel()
+			payload := map[string]any{"servers": statuses}
+			if err != nil {
+				payload["error"] = err.Error()
+			}
+			_ = sendEnv(0, "mcp.refreshed", payload)
 
 		default:
 			_ = sendEnv(0, "error", map[string]any{"error": fmt.Sprintf("unknown frame kind %q", frame.Kind)})

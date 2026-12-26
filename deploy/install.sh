@@ -54,6 +54,9 @@ if [ ! -f "$ETC_DIR/locus.env" ]; then
   cat <<'EOF' > "$ETC_DIR/locus.env"
 # Locus Daemon Environment (mode 0600, owned by root:locus)
 # LLM_API_KEY=
+# Primary MCP Gateway (Open Connector — Cloud or self-hosted http://localhost:3000/mcp)
+# OPEN_CONNECTOR_MCP_URL=https://api.openconnector.dev/mcp
+# OPEN_CONNECTOR_API_KEY=
 # LOCUS_LISTEN=127.0.0.1:8787
 # LOCUS_NOTIFY_URL=
 EOF
