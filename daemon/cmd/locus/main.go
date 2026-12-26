@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,6 +24,7 @@ import (
 	"github.com/mevarx/locus/daemon/internal/sandbox"
 	"github.com/mevarx/locus/daemon/internal/store"
 	"github.com/mevarx/locus/daemon/internal/tools"
+	"github.com/mevarx/locus/daemon/internal/transport"
 	"github.com/mevarx/locus/daemon/internal/tui"
 	"github.com/mevarx/locus/daemon/internal/vault"
 )
@@ -101,6 +100,8 @@ func cmdServe(args []string) error {
 	llmMode := fs.String("llm", "", "LLM backend: openai or demo (defaults to openai if LLM_API_KEY is set, else demo)")
 	model := fs.String("model", "gpt-4o-mini", "Default LLM model")
 	mcpConfigPath := fs.String("mcp-config", "", "Optional JSON file listing MCP servers")
+	listenAddr := fs.String("listen", os.Getenv("LOCUS_LISTEN"), "Optional HTTP/WS listen address for /v1/ws (e.g. 127.0.0.1:8787)")
+	notifyURL := fs.String("notify-url", os.Getenv("LOCUS_NOTIFY_URL"), "Optional UnifiedPush/ntfy zero-payload webhook URL")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -231,6 +232,38 @@ func cmdServe(args []string) error {
 	}
 	defer autonomyRunner.Stop()
 
+	notifier := transport.NewNotifier(st, *notifyURL, logger)
+	notifier.Start(ctx)
+	defer notifier.Stop()
+
+	if addr := strings.TrimSpace(*listenAddr); addr != "" {
+		idPath := filepath.Join(filepath.Dir(*dbPath), "vm_identity.json")
+		vmID, err := transport.LoadOrCreateVMIdentity(idPath)
+		if err != nil {
+			return fmt.Errorf("load vm identity: %w", err)
+		}
+		wsSrv := transport.NewWSServer(vmID, st, eng, logger)
+		wsSrv.SetBrowser(browserSup)
+		wsSrv.SetAutonomy(autonomyRunner)
+		httpSrv := &http.Server{
+			Addr:              addr,
+			Handler:           wsSrv.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			<-ctx.Done()
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutCancel()
+			_ = httpSrv.Shutdown(shutCtx)
+		}()
+		go func() {
+			logger.Info("locusd ws listening", "addr", addr, "vm_pubkey", vmID.PubkeyBase64())
+			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("ws server failed", "err", err)
+			}
+		}()
+	}
+
 	sockPath := ipc.ResolveSocketPath(*sockFlag)
 	srv := ipc.NewServer(sockPath, st, eng, logger)
 	srv.SetBrowser(browserSup)
@@ -343,51 +376,28 @@ func cmdDoctor(args []string) error {
 func cmdPair(args []string) error {
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (identity stored alongside)")
-	transport := fs.String("transport", "wss://vm.tailnet.ts.net/v1/ws", "Public WSS transport URL")
+	transportURL := fs.String("transport", "wss://vm.tailnet.ts.net/v1/ws", "Public WSS transport URL")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	idPath := filepath.Join(filepath.Dir(*dbPath), "vm_identity.json")
-	if err := os.MkdirAll(filepath.Dir(idPath), 0o700); err != nil {
+	vmID, err := transport.LoadOrCreateVMIdentity(idPath)
+	if err != nil {
 		return err
 	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, *dbPath)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer st.Close()
 
-	var pubB64 string
-	if raw, err := os.ReadFile(idPath); err == nil {
-		var saved struct {
-			PubKey string `json:"ed25519_pubkey"`
-		}
-		if json.Unmarshal(raw, &saved) == nil && saved.PubKey != "" {
-			pubB64 = saved.PubKey
-		}
-	}
-	if pubB64 == "" {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return err
-		}
-		pubB64 = base64.StdEncoding.EncodeToString(pub)
-		raw, _ := json.MarshalIndent(map[string]any{
-			"ed25519_pubkey":  pubB64,
-			"ed25519_privkey": base64.StdEncoding.EncodeToString(priv),
-			"created_at":      time.Now().UTC().Format(time.RFC3339),
-		}, "", "  ")
-		if err := os.WriteFile(idPath, raw, 0o600); err != nil {
-			return err
-		}
-	}
-	tok := make([]byte, 16)
-	if _, err := rand.Read(tok); err != nil {
+	qr, err := transport.CreatePairToken(ctx, st, vmID, *transportURL)
+	if err != nil {
 		return err
 	}
-	payload, _ := json.MarshalIndent(map[string]any{
-		"v":          "locus.v1",
-		"transport":  *transport,
-		"vm_pubkey":  pubB64,
-		"pair_token": base64.RawURLEncoding.EncodeToString(tok),
-	}, "", "  ")
+	payload, _ := json.MarshalIndent(qr, "", "  ")
 	fmt.Println(string(payload))
-	fmt.Println("Note: Live Noise_IK WebSocket pairing server is scheduled for Milestone 5.")
 	return nil
 }
 

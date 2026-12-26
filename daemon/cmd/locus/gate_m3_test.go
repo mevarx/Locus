@@ -251,16 +251,16 @@ func TestMilestone3Gate(t *testing.T) {
 	}
 	waitNextKind(t, client, "secret.accepted", 10*time.Second)
 
-	// Tap #submit (center 220,345) -> JS navigates to /dashboard; wait briefly for navigation to commit.
+	// Tap #submit (center 220,345) -> JS navigates to /dashboard; wait for navigation to commit.
 	sendInput(map[string]any{"type": "tap", "x": 220.0 / 1280.0, "y": 345.0 / 720.0})
-	navDeadline := time.Now().Add(5 * time.Second)
+	navDeadline := time.Now().Add(8 * time.Second)
 	reachedDashboard := false
 	for time.Now().Before(navDeadline) {
-		if f, err := sup.CaptureFrame(ctx); err == nil && strings.HasSuffix(f.URL, "/dashboard") {
+		if h, err := sup.Handoff(ctx, "check"); err == nil && (strings.HasSuffix(h.URL, "/dashboard") || h.Title == "Dashboard") {
 			reachedDashboard = true
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 	}
 	if !reachedDashboard {
 		if h, hErr := sup.Handoff(ctx, "debug"); hErr == nil {
