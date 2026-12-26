@@ -26,6 +26,11 @@ type ToolOutput struct {
 	SecretFormFields []map[string]any `json:"secret_form_fields,omitempty"`
 }
 
+// SchemaProvider is optionally implemented by tools (such as MCP tools) that expose a JSON Schema for their arguments.
+type SchemaProvider interface {
+	InputSchema() any
+}
+
 type Tool interface {
 	Meta() policy.ToolMeta
 	Description() string
@@ -54,6 +59,21 @@ func (r *Registry) Register(t Tool) {
 	r.tools[name] = t
 }
 
+// UnregisterPrefix removes all registered tools whose name starts with prefix.
+func (r *Registry) UnregisterPrefix(prefix string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	filtered := r.order[:0]
+	for _, name := range r.order {
+		if strings.HasPrefix(name, prefix) {
+			delete(r.tools, name)
+			continue
+		}
+		filtered = append(filtered, name)
+	}
+	r.order = filtered
+}
+
 func (r *Registry) Get(name string) (Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -68,11 +88,15 @@ func (r *Registry) Descriptors() []ToolDescriptor {
 	for _, name := range r.order {
 		t := r.tools[name]
 		meta := t.Meta()
-		out = append(out, ToolDescriptor{
+		desc := ToolDescriptor{
 			Name:        meta.Name,
 			Description: t.Description(),
 			SideEffect:  meta.SideEffect,
-		})
+		}
+		if sp, ok := t.(SchemaProvider); ok {
+			desc.InputSchema = sp.InputSchema()
+		}
+		out = append(out, desc)
 	}
 	return out
 }

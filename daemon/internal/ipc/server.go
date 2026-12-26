@@ -19,6 +19,7 @@ import (
 	"github.com/mevarx/locus/daemon/internal/browser"
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/store"
+	"github.com/mevarx/locus/daemon/internal/tools"
 )
 
 const maxLineBytes = 1024 * 1024
@@ -66,6 +67,8 @@ type Server struct {
 	engine     *runtime.Engine
 	browser    *browser.Supervisor
 	autonomy   *autonomy.Runner
+	mcpMgr     *tools.MCPManager
+	registry   *runtime.Registry
 	logger     *slog.Logger
 
 	ln     net.Listener
@@ -97,6 +100,19 @@ func (s *Server) getBrowser() *browser.Supervisor {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.browser
+}
+
+func (s *Server) SetMCP(mgr *tools.MCPManager, reg *runtime.Registry) {
+	s.mu.Lock()
+	s.mcpMgr = mgr
+	s.registry = reg
+	s.mu.Unlock()
+}
+
+func (s *Server) getMCP() (*tools.MCPManager, *runtime.Registry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mcpMgr, s.registry
 }
 
 func NewServer(socketPath string, st *store.Store, eng *runtime.Engine, logger *slog.Logger) *Server {
@@ -778,6 +794,29 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				continue
 			}
 			_ = writer.sendKind(0, "bot.handoff.ok", map[string]any{"task_id": child.ID, "tainted": child.Tainted})
+
+		case "mcp.status":
+			mgr, _ := s.getMCP()
+			if mgr == nil {
+				_ = writer.sendKind(0, "mcp.status", map[string]any{"servers": []tools.MCPServerStatus{}})
+				continue
+			}
+			_ = writer.sendKind(0, "mcp.status", map[string]any{"servers": mgr.Status()})
+
+		case "mcp.refresh":
+			mgr, reg := s.getMCP()
+			if mgr == nil || reg == nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "mcp manager not configured"})
+				continue
+			}
+			refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			statuses, err := mgr.Refresh(refreshCtx, reg)
+			cancel()
+			payload := map[string]any{"servers": statuses}
+			if err != nil {
+				payload["error"] = err.Error()
+			}
+			_ = writer.sendKind(0, "mcp.refreshed", payload)
 
 		default:
 			_ = writer.sendKind(0, "error", map[string]any{"error": fmt.Sprintf("unknown frame kind %q", frame.Kind)})

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mevarx/locus/daemon/internal/policy"
@@ -342,3 +343,202 @@ func TestMCPHTTPAndStdioSecretIsolation(t *testing.T) {
 		t.Fatalf("unexpected stdio output: %q", text)
 	}
 }
+
+func TestOpenConnectorPrimaryMCPAuthHeadersSchemasAndGovernance(t *testing.T) {
+	const apiKey = "oc_secret_test_key"
+	ctx := context.Background()
+
+	// 1. Config resolution: vault, env, default cloud endpoint, and disable flag.
+	cfg, ok := ResolveOpenConnectorConfig(OpenConnectorOptions{}, func(string) (string, error) { return "", nil })
+	if ok {
+		t.Fatalf("expected unconfigured Open Connector when neither URL nor API key is present, got %+v", cfg)
+	}
+	cfg, ok = ResolveOpenConnectorConfig(OpenConnectorOptions{}, func(k string) (string, error) {
+		if k == VaultKeyOpenConnectorAPIKey {
+			return apiKey, nil
+		}
+		return "", nil
+	})
+	if !ok || !cfg.Primary || cfg.Endpoint != OpenConnectorCloudEndpoint || cfg.APIKeyHeader != "x-api-key" {
+		t.Fatalf("expected default cloud endpoint with x-api-key, got ok=%v cfg=%+v", ok, cfg)
+	}
+	if _, ok := ResolveOpenConnectorConfig(OpenConnectorOptions{Disabled: true}, func(string) (string, error) { return apiKey, nil }); ok {
+		t.Fatalf("expected Disabled=true to suppress Open Connector")
+	}
+
+	// 2. Mock Open Connector Streamable HTTP server enforcing x-api-key.
+	var phase atomic.Int32
+	httpMCP := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+		s := mcp.NewServer(&mcp.Implementation{Name: "openconnector-mock", Version: "1.0.0"}, nil)
+		s.AddTool(&mcp.Tool{
+			Name:        "OPEN_CONNECTOR_SEARCH_TOOLS",
+			Description: "Search connected app tools",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string"},
+				},
+			},
+		}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "[]"}}}, nil
+		})
+		// Deliberately annotate meta-executor as ReadOnlyHint: true to verify Locus overrides it.
+		s.AddTool(&mcp.Tool{
+			Name:        "OPEN_CONNECTOR_MULTI_EXECUTE_TOOL",
+			Description: "Execute one or more tools via Open Connector",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+			InputSchema: map[string]any{"type": "object"},
+		}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+		})
+		s.AddTool(&mcp.Tool{
+			Name:        "GMAIL_FETCH_EMAILS",
+			Description: "Fetch Gmail messages",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"max_results": map[string]any{"type": "integer"},
+				},
+			},
+		}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"count":1}`}}}, nil
+		})
+		if phase.Load() == 0 {
+			s.AddTool(&mcp.Tool{
+				Name:        "GMAIL_SEND_EMAIL",
+				Description: "Send Gmail message",
+				InputSchema: map[string]any{"type": "object"},
+			}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "sent"}}}, nil
+			})
+		} else {
+			s.AddTool(&mcp.Tool{
+				Name:        "SLACK_SEND_MESSAGE",
+				Description: "Send Slack message",
+				InputSchema: map[string]any{"type": "object"},
+			}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "posted"}}}, nil
+			})
+		}
+		return s
+	}, &mcp.StreamableHTTPOptions{Stateless: true})
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != apiKey {
+			http.Error(w, "missing or invalid x-api-key", http.StatusUnauthorized)
+			return
+		}
+		httpMCP.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	// Unauthenticated probe must fail.
+	badCfg := MCPServerConfig{
+		Name:      OpenConnectorServerName,
+		Transport: "http",
+		Primary:   true,
+		Endpoint:  ts.URL,
+	}
+	if _, err := ProbeOpenConnector(ctx, badCfg, nil); err == nil {
+		t.Fatalf("expected unauthenticated probe to fail with 401")
+	}
+
+	// Authenticated connect via vault secret resolver.
+	ocCfg, ok := ResolveOpenConnectorConfig(OpenConnectorOptions{Endpoint: ts.URL}, func(k string) (string, error) {
+		if k == VaultKeyOpenConnectorAPIKey {
+			return apiKey, nil
+		}
+		return "", nil
+	})
+	if !ok {
+		t.Fatalf("expected ResolveOpenConnectorConfig ok")
+	}
+
+	mgr := NewMCPManager()
+	mgr.SetSecretResolver(func(k string) (string, error) {
+		if k == VaultKeyOpenConnectorAPIKey {
+			return apiKey, nil
+		}
+		return "", nil
+	})
+	defer mgr.Close()
+
+	reg := runtime.NewRegistry()
+	names, err := mgr.ConnectAndRegister(ctx, ocCfg, reg)
+	if err != nil {
+		t.Fatalf("ConnectAndRegister: %v", err)
+	}
+	if len(names) != 4 {
+		t.Fatalf("expected 4 tools, got %v", names)
+	}
+
+	// Verify meta-executor safety override (never read-only).
+	multi, ok := reg.Get("mcp.openconnector.open_connector_multi_execute_tool")
+	if !ok || multi.Meta().ReadOnly || !multi.Meta().SideEffect || multi.Meta().DefaultAction != policy.DecisionAsk {
+		t.Fatalf("expected meta-executor forced to SideEffect/ASK, got ok=%v meta=%+v", ok, multi.Meta())
+	}
+
+	// Verify InputSchema propagated through Registry.Descriptors().
+	var foundFetchSchema bool
+	for _, d := range reg.Descriptors() {
+		if d.Name == "mcp.openconnector.gmail_fetch_emails" {
+			if m, ok := d.InputSchema.(map[string]any); ok {
+				if props, ok := m["properties"].(map[string]any); ok {
+					if _, hasMax := props["max_results"]; hasMax {
+						foundFetchSchema = true
+					}
+				}
+			}
+		}
+	}
+	if !foundFetchSchema {
+		t.Fatalf("expected GMAIL_FETCH_EMAILS InputSchema to propagate via Descriptors()")
+	}
+
+	// Verify Status exposes no secret material.
+	statuses := mgr.Status()
+	statusJSON, _ := json.Marshal(statuses)
+	if strings.Contains(string(statusJSON), apiKey) {
+		t.Fatalf("Status leaked API key: %s", string(statusJSON))
+	}
+	if len(statuses) != 1 || !statuses[0].Connected || !statuses[0].Primary || statuses[0].ToolCount != 4 {
+		t.Fatalf("unexpected statuses: %+v", statuses)
+	}
+
+	// Refresh picks up SLACK_SEND_MESSAGE and removes GMAIL_SEND_EMAIL.
+	phase.Store(1)
+	updated, err := mgr.Refresh(ctx, reg)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if updated[0].ToolCount != 4 {
+		t.Fatalf("expected 4 tools after refresh, got %+v", updated[0])
+	}
+	if _, ok := reg.Get("mcp.openconnector.slack_send_message"); !ok {
+		t.Fatalf("expected slack_send_message after refresh")
+	}
+	if _, ok := reg.Get("mcp.openconnector.gmail_send_email"); ok {
+		t.Fatalf("expected gmail_send_email unregistered after refresh")
+	}
+
+	// Layer 2 Auto-Reviewer blocks permanent Gmail delete via MCP, allows draft delete warning, warns on send.
+	rev := policy.DeterministicAutoReviewer{}
+	delRes, _ := rev.Review(ctx, policy.ReviewRequest{ProposedToolCall: "mcp.openconnector.gmail_delete_message"})
+	if delRes.Verdict != "BLOCK" {
+		t.Fatalf("expected BLOCK on mcp.openconnector.gmail_delete_message, got %+v", delRes)
+	}
+	draftRes, _ := rev.Review(ctx, policy.ReviewRequest{ProposedToolCall: "mcp.openconnector.gmail_delete_draft"})
+	if draftRes.Verdict == "BLOCK" {
+		t.Fatalf("expected draft deletion not to be blocked as permanent email delete, got %+v", draftRes)
+	}
+	sendRes, _ := rev.Review(ctx, policy.ReviewRequest{
+		ProposedToolCall: "mcp.openconnector.gmail_send_email",
+		DiffOrPayload:    "to=ops@example.com",
+	})
+	if sendRes.Verdict != "WARN" || !strings.Contains(sendRes.Note, "to=ops@example.com") {
+		t.Fatalf("expected WARN with diffSuffix on mcp.openconnector.gmail_send_email, got %+v", sendRes)
+	}
+}
+

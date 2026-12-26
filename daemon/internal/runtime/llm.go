@@ -33,6 +33,7 @@ type ToolDescriptor struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	SideEffect  bool   `json:"side_effect"`
+	InputSchema any    `json:"input_schema,omitempty"`
 }
 
 type LLMResponse struct {
@@ -173,15 +174,19 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 
 	toolsPayload := make([]map[string]any, 0, len(req.Tools))
 	for _, td := range req.Tools {
+		var params any = map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+		}
+		if td.InputSchema != nil {
+			params = td.InputSchema
+		}
 		toolsPayload = append(toolsPayload, map[string]any{
 			"type": "function",
 			"function": map[string]any{
 				"name":        td.Name,
 				"description": td.Description,
-				"parameters": map[string]any{
-					"type":                 "object",
-					"additionalProperties": true,
-				},
+				"parameters":  params,
 			},
 		})
 	}
