@@ -19,10 +19,13 @@ import (
 	"time"
 
 	"github.com/mevarx/locus/daemon/internal/ipc"
+	"github.com/mevarx/locus/daemon/internal/policy"
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/sandbox"
 	"github.com/mevarx/locus/daemon/internal/store"
+	"github.com/mevarx/locus/daemon/internal/tools"
 	"github.com/mevarx/locus/daemon/internal/tui"
+	"github.com/mevarx/locus/daemon/internal/vault"
 )
 
 func main() {
@@ -45,8 +48,10 @@ func main() {
 		err = cmdPair(args)
 	case "devices":
 		err = cmdDevices(args)
+	case "vault":
+		err = cmdVault(args)
 	case "auth":
-		fmt.Println("Gmail OAuth (`locus auth gmail`) is scheduled for Milestone 2.")
+		err = cmdAuth(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -62,7 +67,7 @@ func main() {
 
 func usage() {
 	fmt.Println("Usage: locus <command> [flags]")
-	fmt.Println("Commands: serve, tui, doctor, pair, devices, auth")
+	fmt.Println("Commands: serve, tui, doctor, pair, devices, vault, auth")
 }
 
 func defaultDataDir() string {
@@ -77,6 +82,10 @@ func defaultDBPath() string {
 	return filepath.Join(defaultDataDir(), "locus.db")
 }
 
+func defaultVaultPath(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), "vault.enc")
+}
+
 func defaultWorkspaceRoot() string {
 	return filepath.Join(defaultDataDir(), "bots")
 }
@@ -84,10 +93,12 @@ func defaultWorkspaceRoot() string {
 func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+	vaultPath := fs.String("vault", "", "Encrypted vault path (defaults alongside --db)")
 	sockFlag := fs.String("socket", "", "Unix domain socket path")
 	wsRoot := fs.String("workspace-root", defaultWorkspaceRoot(), "Root directory for bot workspaces")
 	llmMode := fs.String("llm", "", "LLM backend: openai or demo (defaults to openai if LLM_API_KEY is set, else demo)")
 	model := fs.String("model", "gpt-4o-mini", "Default LLM model")
+	mcpConfigPath := fs.String("mcp-config", "", "Optional JSON file listing MCP servers")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -106,6 +117,15 @@ func cmdServe(args []string) error {
 		return fmt.Errorf("ensure default bot: %w", err)
 	}
 
+	vp := strings.TrimSpace(*vaultPath)
+	if vp == "" {
+		vp = defaultVaultPath(*dbPath)
+	}
+	vt, err := vault.Open(vp, "")
+	if err != nil {
+		return fmt.Errorf("open vault: %w", err)
+	}
+
 	runner, probe := sandbox.NewRunner(ctx, logger)
 	logger.Info("sandbox initialized", "mode", probe.Mode, "bwrap_available", probe.BwrapAvailable)
 
@@ -120,6 +140,7 @@ func cmdServe(args []string) error {
 	}
 
 	var llmClient runtime.LLMClient
+	var reviewer policy.AutoReviewer = policy.DeterministicAutoReviewer{}
 	switch mode {
 	case "demo":
 		llmClient = &runtime.DemoLLMClient{}
@@ -129,6 +150,7 @@ func cmdServe(args []string) error {
 			return err
 		}
 		llmClient = c
+		reviewer = &policy.LLMAutoReviewer{Complete: c.CompleteText}
 	default:
 		return fmt.Errorf("invalid --llm mode %q (want openai or demo)", mode)
 	}
@@ -136,10 +158,55 @@ func cmdServe(args []string) error {
 	reg := runtime.NewRegistry()
 	runtime.RegisterBuiltinTools(reg, runner)
 
-	eng := runtime.NewEngine(st, llmClient, reg, nil, runtime.Config{
+	// Plane 2 native connectors (credentials read exclusively from vault or host env inside locusd).
+	tools.RegisterGitHubTools(reg, tools.GitHubConfig{
+		TokenProvider: func(_ context.Context) (string, error) {
+			if tok, err := vt.Get("github_token"); err == nil && tok != "" {
+				return tok, nil
+			}
+			if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+				return tok, nil
+			}
+			return "", errors.New("github_token not configured")
+		},
+	})
+	tools.RegisterGmailTools(reg, tools.GmailConfig{
+		TokenProvider: func(_ context.Context) (string, error) {
+			if tok, err := vt.Get("gmail_access_token"); err == nil && tok != "" {
+				return tok, nil
+			}
+			return "", errors.New("gmail_access_token not configured")
+		},
+	})
+	tools.RegisterDelegateTool(reg, sandbox.NewDelegateRunner(sandbox.DelegateConfig{}))
+
+	// Plane 4 MCP client (optional config).
+	mcpMgr := tools.NewMCPManager()
+	defer mcpMgr.Close()
+	if cfgPath := strings.TrimSpace(*mcpConfigPath); cfgPath != "" {
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			return fmt.Errorf("read mcp-config: %w", err)
+		}
+		var servers []tools.MCPServerConfig
+		if err := json.Unmarshal(raw, &servers); err != nil {
+			return fmt.Errorf("parse mcp-config: %w", err)
+		}
+		for _, sc := range servers {
+			names, err := mcpMgr.ConnectAndRegister(ctx, sc, reg)
+			if err != nil {
+				logger.Warn("mcp server connect failed", "server", sc.Name, "err", err)
+				continue
+			}
+			logger.Info("mcp server registered", "server", sc.Name, "tools", len(names))
+		}
+	}
+
+	eng := runtime.NewEngine(st, llmClient, reg, reviewer, runtime.Config{
 		Workers: 2,
 		Logger:  logger,
 	})
+	eng.SetDiffProvider(tools.GitDiffStat)
 	if err := eng.Start(ctx); err != nil {
 		return fmt.Errorf("start engine: %w", err)
 	}
@@ -358,4 +425,120 @@ func cmdDevices(args []string) error {
 	default:
 		return fmt.Errorf("unknown devices action %q (want list or revoke)", action)
 	}
+}
+
+func cmdVault(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: locus vault <list|set <name>|delete <name>> [--vault <path>] [--db <path>]")
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("vault", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (vault defaults alongside)")
+	vaultPath := fs.String("vault", "", "Encrypted vault file path")
+
+	var target string
+	rest := args[1:]
+	if (action == "set" || action == "delete") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		target = rest[0]
+		rest = rest[1:]
+	}
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	vp := strings.TrimSpace(*vaultPath)
+	if vp == "" {
+		vp = defaultVaultPath(*dbPath)
+	}
+	vt, err := vault.Open(vp, "")
+	if err != nil {
+		return err
+	}
+
+	switch action {
+	case "list":
+		names := vt.ListNames()
+		if len(names) == 0 {
+			fmt.Println("Vault is empty.")
+			return nil
+		}
+		for _, n := range names {
+			fmt.Println(n)
+		}
+		return nil
+	case "set":
+		if strings.TrimSpace(target) == "" {
+			return errors.New("usage: locus vault set <name> [--vault <path>] (reads value from stdin)")
+		}
+		var val string
+		if _, err := fmt.Fscanln(os.Stdin, &val); err != nil && strings.TrimSpace(val) == "" {
+			return fmt.Errorf("read secret value from stdin: %w", err)
+		}
+		if err := vt.Set(target, strings.TrimSpace(val)); err != nil {
+			return err
+		}
+		fmt.Printf("Stored secret %q in vault (value not logged).\n", target)
+		return nil
+	case "delete":
+		if strings.TrimSpace(target) == "" {
+			return errors.New("usage: locus vault delete <name> [--vault <path>]")
+		}
+		if err := vt.Delete(target); err != nil {
+			return err
+		}
+		fmt.Printf("Deleted secret %q from vault.\n", target)
+		return nil
+	default:
+		return fmt.Errorf("unknown vault action %q (want list, set, or delete)", action)
+	}
+}
+
+func cmdAuth(args []string) error {
+	if len(args) == 0 || args[0] != "gmail" {
+		return errors.New("usage: locus auth gmail [--vault <path>] [--db <path>] [--token-stdin]")
+	}
+	fs := flag.NewFlagSet("auth gmail", flag.ContinueOnError)
+	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (vault defaults alongside)")
+	vaultPath := fs.String("vault", "", "Encrypted vault file path")
+	tokenStdin := fs.Bool("token-stdin", false, "Read Gmail OAuth access token from stdin and save directly into encrypted vault")
+	clientID := fs.String("client-id", os.Getenv("GMAIL_CLIENT_ID"), "Google OAuth client ID")
+	redirectURI := fs.String("redirect-uri", "http://127.0.0.1:8765/callback", "OAuth redirect URI")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	vp := strings.TrimSpace(*vaultPath)
+	if vp == "" {
+		vp = defaultVaultPath(*dbPath)
+	}
+	vt, err := vault.Open(vp, "")
+	if err != nil {
+		return err
+	}
+
+	if *tokenStdin {
+		var tok string
+		if _, err := fmt.Fscanln(os.Stdin, &tok); err != nil && strings.TrimSpace(tok) == "" {
+			return fmt.Errorf("read token from stdin: %w", err)
+		}
+		if err := vt.Set("gmail_access_token", strings.TrimSpace(tok)); err != nil {
+			return err
+		}
+		fmt.Printf("Stored gmail_access_token in encrypted vault (scope: %s).\n", tools.GmailModifyScope)
+		return nil
+	}
+
+	if strings.TrimSpace(*clientID) == "" {
+		fmt.Printf("Gmail OAuth scope: %s (Trash only; no permanent delete).\n", tools.GmailModifyScope)
+		fmt.Println("Provide --client-id (or GMAIL_CLIENT_ID) to print an authorization URL, or pipe an access token with --token-stdin.")
+		return nil
+	}
+
+	authURL := fmt.Sprintf(
+		"https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&prompt=consent&client_id=%s&redirect_uri=%s&scope=%s",
+		strings.TrimSpace(*clientID),
+		strings.TrimSpace(*redirectURI),
+		tools.GmailModifyScope,
+	)
+	fmt.Printf("Authorize Locus with scope %s:\n%s\n", tools.GmailModifyScope, authURL)
+	fmt.Println("After exchanging the code, store the token directly via: locus auth gmail --token-stdin")
+	return nil
 }

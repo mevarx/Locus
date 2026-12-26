@@ -19,13 +19,18 @@ type Config struct {
 	Logger  *slog.Logger
 }
 
+// DiffProvider returns an optional diff or payload summary (e.g. `git diff --stat`)
+// for Layer 2 Auto-Review and Layer 3 approval cards.
+type DiffProvider func(ctx context.Context, bot *store.Bot, toolName string, args map[string]any) string
+
 type Engine struct {
-	store    *store.Store
-	llm      LLMClient
-	registry *Registry
-	reviewer policy.AutoReviewer
-	logger   *slog.Logger
-	workers  int
+	store        *store.Store
+	llm          LLMClient
+	registry     *Registry
+	reviewer     policy.AutoReviewer
+	diffProvider DiffProvider
+	logger       *slog.Logger
+	workers      int
 
 	queue  chan string
 	ctx    context.Context
@@ -38,6 +43,12 @@ type Engine struct {
 	started   bool
 	stopping  bool
 	closeOnce sync.Once
+}
+
+func (e *Engine) SetDiffProvider(fn DiffProvider) {
+	e.mu.Lock()
+	e.diffProvider = fn
+	e.mu.Unlock()
 }
 
 func NewEngine(st *store.Store, llm LLMClient, reg *Registry, reviewer policy.AutoReviewer, cfg Config) *Engine {
@@ -515,13 +526,35 @@ func (e *Engine) evaluateAndExecuteTool(
 		return true, nil
 
 	case policy.DecisionAsk:
+		var diffStat string
+		e.mu.Lock()
+		dp := e.diffProvider
+		e.mu.Unlock()
+		if dp != nil {
+			diffStat = strings.TrimSpace(dp(ctx, bot, toolName, args))
+		}
+		diffOrPayload := diffStat
+		if diffOrPayload == "" {
+			diffOrPayload = canonArgs
+		}
+		userGoal := task.ThreadID
+		if msgs, mErr := e.store.ListMessages(ctx, task.ThreadID, 50); mErr == nil {
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].Role == "user" && strings.TrimSpace(msgs[i].Content) != "" {
+					userGoal = msgs[i].Content
+					break
+				}
+			}
+		}
+
 		var verdict, note *string
 		if eval.NeedsAutoReview && e.reviewer != nil {
 			rev, revErr := e.reviewer.Review(ctx, policy.ReviewRequest{
-				UserGoal:         task.ThreadID,
+				UserGoal:         userGoal,
 				CustomRules:      bot.PolicyRulesJSON,
 				ProposedToolCall: toolName,
 				Args:             args,
+				DiffOrPayload:    diffOrPayload,
 				Tainted:          task.Tainted,
 			})
 			if revErr == nil && (rev.Verdict == "PASS" || rev.Verdict == "WARN" || rev.Verdict == "BLOCK") {
@@ -549,7 +582,7 @@ func (e *Engine) evaluateAndExecuteTool(
 			return false, err
 		}
 		task.Status = store.TaskWaitingApproval
-		_, _ = e.store.AppendEvent(ctx, "approval.request", task.ThreadID, map[string]any{
+		evPayload := map[string]any{
 			"approval_id":    ap.ID,
 			"task_id":        task.ID,
 			"bot_id":         task.BotID,
@@ -562,7 +595,11 @@ func (e *Engine) evaluateAndExecuteTool(
 			"review_note":    ap.ReviewNote,
 			"reason":         eval.Reason,
 			"expires_at":     ap.ExpiresAt.UTC().Format(time.RFC3339Nano),
-		})
+		}
+		if diffStat != "" {
+			evPayload["diff_stat"] = diffStat
+		}
+		_, _ = e.store.AppendEvent(ctx, "approval.request", task.ThreadID, evPayload)
 		e.emitTaskState(ctx, task, "")
 		return false, nil
 

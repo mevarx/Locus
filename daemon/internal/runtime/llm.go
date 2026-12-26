@@ -251,3 +251,50 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 	}
 	return out, nil
 }
+
+// CompleteText executes a tool-less completion request suitable for Layer 2 Auto-Review.
+func (c *OpenAICompatClient) CompleteText(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	body := map[string]any{
+		"model": c.model,
+		"messages": []openAIChatMsg{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+	}
+	payloadBytes, err := json.Marshal(body)
+	if err != nil {
+		return "", fmt.Errorf("marshal review request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("openai review http request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		return "", fmt.Errorf("read openai review response: %w", err)
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("openai review error %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+	var parsed struct {
+		Choices []struct {
+			Message openAIChatMsg `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return "", fmt.Errorf("decode openai review response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", errors.New("openai review returned zero choices")
+	}
+	return parsed.Choices[0].Message.Content, nil
+}

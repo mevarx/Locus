@@ -37,6 +37,7 @@ type ReviewRequest struct {
 	CustomRules      string         `json:"custom_rules"`
 	ProposedToolCall string         `json:"proposed_tool_call"`
 	Args             map[string]any `json:"args"`
+	DiffOrPayload    string         `json:"diff_or_payload,omitempty"`
 	Tainted          bool           `json:"tainted"`
 }
 
@@ -45,7 +46,7 @@ type ReviewResult struct {
 	Note    string `json:"note"`
 }
 
-// AutoReviewer defines Layer 2 (tool-less LLM review), plugged in during Milestone 2.
+// AutoReviewer defines Layer 2 (tool-less LLM review).
 type AutoReviewer interface {
 	Review(ctx context.Context, req ReviewRequest) (ReviewResult, error)
 }

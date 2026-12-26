@@ -271,7 +271,12 @@ func (s *Store) EnsureDefaultBot(ctx context.Context, workspaceRoot string) (*Bo
 	if err := os.MkdirAll(ws, 0o750); err != nil {
 		return nil, fmt.Errorf("create default bot workspace: %w", err)
 	}
-	allowed, _ := json.Marshal([]string{"sandbox.exec", "sandbox.exec_net", "workspace.read", "workspace.write"})
+	allowed, _ := json.Marshal([]string{
+		"sandbox.exec", "sandbox.exec_net", "workspace.read", "workspace.write",
+		"git.clone", "git.push", "github.create_pr",
+		"gmail.read", "gmail.send", "gmail.trash",
+		"delegate.cli",
+	})
 	rules, _ := json.Marshal([]map[string]any{})
 	bot = &Bot{
 		ID:               DefaultBotID,
