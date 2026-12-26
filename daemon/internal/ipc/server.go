@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/mevarx/locus/daemon/internal/browser"
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/store"
 )
@@ -61,6 +63,7 @@ type Server struct {
 	socketPath string
 	store      *store.Store
 	engine     *runtime.Engine
+	browser    *browser.Supervisor
 	logger     *slog.Logger
 
 	ln     net.Listener
@@ -68,6 +71,18 @@ type Server struct {
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
 	closed bool
+}
+
+func (s *Server) SetBrowser(sup *browser.Supervisor) {
+	s.mu.Lock()
+	s.browser = sup
+	s.mu.Unlock()
+}
+
+func (s *Server) getBrowser() *browser.Supervisor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.browser
 }
 
 func NewServer(socketPath string, st *store.Store, eng *runtime.Engine, logger *slog.Logger) *Server {
@@ -208,9 +223,19 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 
+	connID := "conn-" + uuid.NewString()
 	var subCancel context.CancelFunc
 	var subWG sync.WaitGroup
+	var frameCancel context.CancelFunc
+	var frameWG sync.WaitGroup
 	defer func() {
+		if frameCancel != nil {
+			frameCancel()
+		}
+		frameWG.Wait()
+		if bc := s.getBrowser(); bc != nil {
+			bc.SetStreaming(connID, false, "")
+		}
 		if subCancel != nil {
 			subCancel()
 		}
@@ -452,6 +477,153 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				continue
 			}
 			_ = writer.sendKind(0, "message.list", map[string]any{"messages": msgs})
+
+		case "browser.stream":
+			bc := s.getBrowser()
+			if bc == nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "browser supervisor not configured"})
+				continue
+			}
+			var req struct {
+				Enabled bool   `json:"enabled"`
+				TaskID  string `json:"task_id"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			if req.Enabled {
+				if frameCancel == nil {
+					_, fCh, fUnsub := bc.SubscribeFrames()
+					fCtx, cancel := context.WithCancel(ctx)
+					frameCancel = cancel
+					frameWG.Add(1)
+					go func(ch <-chan browser.Frame, unsubscribe func()) {
+						defer frameWG.Done()
+						defer unsubscribe()
+						for {
+							select {
+							case <-fCtx.Done():
+								return
+							case f, ok := <-ch:
+								if !ok {
+									return
+								}
+								if err := writer.sendKind(0, "browser.frame", f); err != nil {
+									return
+								}
+							}
+						}
+					}(fCh, fUnsub)
+				}
+				bc.SetStreaming(connID, true, req.TaskID)
+			} else {
+				bc.SetStreaming(connID, false, "")
+				if frameCancel != nil {
+					frameCancel()
+					frameWG.Wait()
+					frameCancel = nil
+				}
+			}
+			_ = writer.sendKind(0, "browser.stream.ok", map[string]any{"enabled": req.Enabled})
+
+		case "browser.input":
+			bc := s.getBrowser()
+			if bc == nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "browser supervisor not configured"})
+				continue
+			}
+			var req browser.InputParams
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			resp, err := bc.ForwardInput(ctx, req)
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "browser.input.ok", map[string]any{"url": resp.URL, "title": resp.Title})
+
+		case "browser.record":
+			bc := s.getBrowser()
+			if bc == nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "browser supervisor not configured"})
+				continue
+			}
+			var req struct {
+				Action    string `json:"action"`
+				SkillName string `json:"skill_name"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(req.Action)) {
+			case "start":
+				if err := bc.Recorder().Start(req.SkillName); err != nil {
+					_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+					continue
+				}
+				_ = writer.sendKind(0, "browser.record.ok", map[string]any{"recording": true, "skill_name": req.SkillName})
+			case "stop":
+				sk, err := bc.Recorder().StopAndSave(ctx, s.store)
+				if err != nil {
+					_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+					continue
+				}
+				_ = writer.sendKind(0, "browser.record.ok", map[string]any{
+					"recording":     false,
+					"skill_id":      sk.ID,
+					"name":          sk.Name,
+					"markdown_spec": sk.MarkdownSpec,
+				})
+			default:
+				_ = writer.sendKind(0, "error", map[string]any{"error": fmt.Sprintf("invalid record action %q (want start or stop)", req.Action)})
+			}
+
+		case "secret.submit":
+			bc := s.getBrowser()
+			if bc == nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "browser supervisor not configured"})
+				continue
+			}
+			var req struct {
+				FormID string `json:"form_id"`
+				Value  string `json:"value"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "invalid secret.submit frame"})
+				continue
+			}
+			// Invariant 7: never log or echo req.Value.
+			if err := bc.SubmitSecret(ctx, req.FormID, req.Value); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "secret.accepted", map[string]any{"form_id": req.FormID, "ok": true})
+
+		case "takeover.resume":
+			var req struct {
+				TaskID string `json:"task_id"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			if err := s.engine.ResumeTakeover(ctx, req.TaskID); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "takeover.resumed", map[string]any{"task_id": req.TaskID})
+
+		case "skill.list":
+			skills, err := s.store.ListSkills(ctx)
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "skill.list", map[string]any{"skills": skills})
 
 		default:
 			_ = writer.sendKind(0, "error", map[string]any{"error": fmt.Sprintf("unknown frame kind %q", frame.Kind)})

@@ -16,8 +16,14 @@ import (
 )
 
 type ToolOutput struct {
-	Data      map[string]any `json:"data"`
-	Untrusted bool           `json:"untrusted"`
+	Data             map[string]any   `json:"data"`
+	Untrusted        bool             `json:"untrusted"`
+	RequestTakeover  bool             `json:"request_takeover,omitempty"`
+	TakeoverReason   string           `json:"takeover_reason,omitempty"`
+	TakeoverURL      string           `json:"takeover_url,omitempty"`
+	SecretFormID     string           `json:"secret_form_id,omitempty"`
+	SecretFormLabel  string           `json:"secret_form_label,omitempty"`
+	SecretFormFields []map[string]any `json:"secret_form_fields,omitempty"`
 }
 
 type Tool interface {
