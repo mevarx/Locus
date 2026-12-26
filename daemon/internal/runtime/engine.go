@@ -23,6 +23,19 @@ type Config struct {
 // for Layer 2 Auto-Review and Layer 3 approval cards.
 type DiffProvider func(ctx context.Context, bot *store.Bot, toolName string, args map[string]any) string
 
+type taskContextKey struct{}
+
+// ContextWithTask attaches the executing task to ctx for tools such as bot.handoff.
+func ContextWithTask(ctx context.Context, task *store.Task) context.Context {
+	return context.WithValue(ctx, taskContextKey{}, task)
+}
+
+// TaskFromContext retrieves the executing task from ctx if present.
+func TaskFromContext(ctx context.Context) (*store.Task, bool) {
+	t, ok := ctx.Value(taskContextKey{}).(*store.Task)
+	return t, ok && t != nil
+}
+
 type Engine struct {
 	store        *store.Store
 	llm          LLMClient
@@ -37,17 +50,30 @@ type Engine struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu        sync.Mutex
-	active    map[string]context.CancelFunc
-	inQueue   map[string]bool
-	started   bool
-	stopping  bool
-	closeOnce sync.Once
+	mu            sync.Mutex
+	active        map[string]context.CancelFunc
+	inQueue       map[string]bool
+	readOnlyTasks map[string]bool
+	started       bool
+	stopping      bool
+	closeOnce     sync.Once
 }
 
 func (e *Engine) SetDiffProvider(fn DiffProvider) {
 	e.mu.Lock()
 	e.diffProvider = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) isReadOnlyTask(taskID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.readOnlyTasks[taskID]
+}
+
+func (e *Engine) clearReadOnlyTask(taskID string) {
+	e.mu.Lock()
+	delete(e.readOnlyTasks, taskID)
 	e.mu.Unlock()
 }
 
@@ -61,15 +87,16 @@ func NewEngine(st *store.Store, llm LLMClient, reg *Registry, reviewer policy.Au
 		logger = slog.Default()
 	}
 	return &Engine{
-		store:    st,
-		llm:      llm,
-		registry: reg,
-		reviewer: reviewer,
-		logger:   logger,
-		workers:  workers,
-		queue:    make(chan string, 128),
-		active:   make(map[string]context.CancelFunc),
-		inQueue:  make(map[string]bool),
+		store:         st,
+		llm:           llm,
+		registry:      reg,
+		reviewer:      reviewer,
+		logger:        logger,
+		workers:       workers,
+		queue:         make(chan string, 128),
+		active:        make(map[string]context.CancelFunc),
+		inQueue:       make(map[string]bool),
+		readOnlyTasks: make(map[string]bool),
 	}
 }
 
@@ -126,42 +153,111 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 	return nil
 }
 
+type SubmitTaskOpts struct {
+	ThreadID     string
+	BotID        string
+	Text         string
+	InheritTaint bool
+	ReadOnlyOnly bool
+	SkipUserMsg  bool
+}
+
 func (e *Engine) SubmitChat(ctx context.Context, threadID, botID, text string) (*store.Task, error) {
-	threadID = strings.TrimSpace(threadID)
+	return e.SubmitTask(ctx, SubmitTaskOpts{
+		ThreadID: threadID,
+		BotID:    botID,
+		Text:     text,
+	})
+}
+
+func (e *Engine) SubmitTask(ctx context.Context, opts SubmitTaskOpts) (*store.Task, error) {
+	threadID := strings.TrimSpace(opts.ThreadID)
 	if threadID == "" {
 		threadID = "default"
 	}
-	botID = strings.TrimSpace(botID)
+	botID := strings.TrimSpace(opts.BotID)
 	if botID == "" {
 		botID = store.DefaultBotID
 	}
-	if strings.TrimSpace(text) == "" {
+	if !opts.SkipUserMsg && strings.TrimSpace(opts.Text) == "" {
 		return nil, errors.New("chat text is required")
 	}
 	if _, err := e.store.GetBot(ctx, botID); err != nil {
 		return nil, fmt.Errorf("bot %q: %w", botID, err)
 	}
-	if _, err := e.store.InsertMessage(ctx, &store.Message{
-		ThreadID: threadID,
-		BotID:    botID,
-		Role:     "user",
-		Content:  text,
-	}); err != nil {
-		return nil, err
+	if !opts.SkipUserMsg {
+		if _, err := e.store.InsertMessage(ctx, &store.Message{
+			ThreadID: threadID,
+			BotID:    botID,
+			Role:     "user",
+			Content:  opts.Text,
+		}); err != nil {
+			return nil, err
+		}
 	}
 	task, err := e.store.CreateTask(ctx, &store.Task{
 		BotID:      botID,
 		ThreadID:   threadID,
 		Status:     store.TaskQueued,
+		Tainted:    opts.InheritTaint,
 		MaxSteps:   25,
 		MaxCostUSD: 1.0,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if opts.ReadOnlyOnly {
+		e.mu.Lock()
+		e.readOnlyTasks[task.ID] = true
+		e.mu.Unlock()
+	}
 	e.emitTaskState(ctx, task, "")
 	e.enqueue(task.ID)
 	return task, nil
+}
+
+// SubmitHandoff dispatches a task from one bot to another while propagating taint state.
+func (e *Engine) SubmitHandoff(ctx context.Context, fromBotID, toBotID, threadID, prompt string, inheritTaint bool) (*store.Task, error) {
+	toBotID = strings.TrimSpace(toBotID)
+	if toBotID == "" {
+		return nil, errors.New("bot.handoff: target bot_id is required")
+	}
+	if _, err := e.store.GetBot(ctx, toBotID); err != nil {
+		return nil, fmt.Errorf("target bot %q: %w", toBotID, err)
+	}
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		threadID = "default"
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return nil, errors.New("bot.handoff: prompt is required")
+	}
+	if _, err := e.store.InsertMessage(ctx, &store.Message{
+		ThreadID: threadID,
+		BotID:    toBotID,
+		Role:     "system",
+		Content:  fmt.Sprintf("[handoff from %s -> %s] %s", fromBotID, toBotID, prompt),
+	}); err != nil {
+		return nil, err
+	}
+	child, err := e.SubmitTask(ctx, SubmitTaskOpts{
+		ThreadID:     threadID,
+		BotID:        toBotID,
+		Text:         prompt,
+		InheritTaint: inheritTaint,
+		SkipUserMsg:  true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = e.store.AppendEvent(ctx, "bot.handoff", threadID, map[string]any{
+		"from_bot_id":   fromBotID,
+		"to_bot_id":     toBotID,
+		"thread_id":     threadID,
+		"child_task_id": child.ID,
+		"tainted":       child.Tainted,
+	})
+	return child, nil
 }
 
 func (e *Engine) DecideApproval(ctx context.Context, approvalID, decision, editedArgsJSON string) (*store.Approval, error) {
@@ -200,6 +296,7 @@ func (e *Engine) CancelTask(ctx context.Context, taskID string) error {
 	if cancel, ok := e.active[taskID]; ok {
 		cancel()
 	}
+	delete(e.readOnlyTasks, taskID)
 	e.mu.Unlock()
 
 	if err := e.store.UpdateTaskStatus(ctx, taskID, store.TaskCancelled); err != nil {
@@ -436,12 +533,22 @@ func (e *Engine) runTask(ctx context.Context, taskID string) error {
 		if err != nil {
 			return e.failTask(ctx, task, err.Error())
 		}
+		var mems []store.Memory
+		if gMems, mErr := e.store.ListMemories(ctx, "global"); mErr == nil {
+			mems = append(mems, gMems...)
+		}
+		if bot.ID != "global" {
+			if bMems, mErr := e.store.ListMemories(ctx, bot.ID); mErr == nil {
+				mems = append(mems, bMems...)
+			}
+		}
 		resp, err := e.llm.Complete(ctx, LLMRequest{
 			Bot:      bot,
 			Task:     task,
 			Messages: msgs,
 			Steps:    steps,
 			Tools:    e.registry.Descriptors(),
+			Memories: mems,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -523,6 +630,7 @@ func (e *Engine) evaluateAndExecuteTool(
 		CanonicalArgs:    canonArgs,
 		CachedResult:     cached,
 		HasApprovedGrant: hasApprovedGrant,
+		ReadOnlyOnly:     e.isReadOnlyTask(task.ID),
 	})
 
 	switch eval.Decision {
@@ -648,7 +756,7 @@ func (e *Engine) evaluateAndExecuteTool(
 			return false, fmt.Errorf("idempotency key %s is already in_flight; refusing duplicate execution", idemKey)
 		}
 
-		out, execErr := tool.Execute(ctx, bot, args)
+		out, execErr := tool.Execute(ContextWithTask(ctx, task), bot, args)
 		if meta.UntrustedSource || out.Untrusted {
 			if err := e.store.MarkTaskTainted(ctx, task.ID); err != nil {
 				return false, err
@@ -785,6 +893,7 @@ func (e *Engine) recordStepAndEmit(ctx context.Context, task *store.Task, stepIn
 func (e *Engine) failTask(ctx context.Context, task *store.Task, reason string) error {
 	_ = e.store.UpdateTaskStatus(ctx, task.ID, store.TaskFailed)
 	task.Status = store.TaskFailed
+	e.clearReadOnlyTask(task.ID)
 	e.emitTaskState(ctx, task, reason)
 	return errors.New(reason)
 }

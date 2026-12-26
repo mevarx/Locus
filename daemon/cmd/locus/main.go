@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mevarx/locus/daemon/internal/autonomy"
 	"github.com/mevarx/locus/daemon/internal/browser"
 	"github.com/mevarx/locus/daemon/internal/ipc"
 	"github.com/mevarx/locus/daemon/internal/policy"
@@ -216,14 +217,24 @@ func cmdServe(args []string) error {
 		Logger:  logger,
 	})
 	eng.SetDiffProvider(tools.GitDiffStat)
+	runtime.RegisterMilestone4Tools(reg, st, eng)
 	if err := eng.Start(ctx); err != nil {
 		return fmt.Errorf("start engine: %w", err)
 	}
 	defer eng.Stop()
 
+	autonomyRunner := autonomy.NewRunner(st, autonomy.NewEngineExecutor(st, eng), autonomy.RunnerConfig{
+		Logger: logger,
+	})
+	if err := autonomyRunner.Start(ctx); err != nil {
+		return fmt.Errorf("start autonomy runner: %w", err)
+	}
+	defer autonomyRunner.Stop()
+
 	sockPath := ipc.ResolveSocketPath(*sockFlag)
 	srv := ipc.NewServer(sockPath, st, eng, logger)
 	srv.SetBrowser(browserSup)
+	srv.SetAutonomy(autonomyRunner)
 	if err := srv.Listen(); err != nil {
 		return err
 	}

@@ -59,6 +59,7 @@ type EvaluationInput struct {
 	CanonicalArgs    string
 	CachedResult     *store.IdempotencyRecord
 	HasApprovedGrant bool
+	ReadOnlyOnly     bool
 }
 
 type EvaluationResult struct {
@@ -140,6 +141,14 @@ func Evaluate(in EvaluationInput) EvaluationResult {
 		return EvaluationResult{
 			Decision: DecisionBlock,
 			Reason:   "hard-block: git.push to main/master is forbidden; use agent/*",
+		}
+	}
+
+	// 4b. Hard proactive_idle restriction: ONLY read_only tools are permitted (cannot be overridden).
+	if in.ReadOnlyOnly && !in.Tool.ReadOnly {
+		return EvaluationResult{
+			Decision: DecisionBlock,
+			Reason:   fmt.Sprintf("proactive_idle mode restricts execution to read_only tools; %q is not read_only", in.Tool.Name),
 		}
 	}
 

@@ -251,8 +251,23 @@ func TestMilestone3Gate(t *testing.T) {
 	}
 	waitNextKind(t, client, "secret.accepted", 10*time.Second)
 
-	// Tap #submit (center 220,345) -> JS navigates to /dashboard.
+	// Tap #submit (center 220,345) -> JS navigates to /dashboard; wait briefly for navigation to commit.
 	sendInput(map[string]any{"type": "tap", "x": 220.0 / 1280.0, "y": 345.0 / 720.0})
+	navDeadline := time.Now().Add(5 * time.Second)
+	reachedDashboard := false
+	for time.Now().Before(navDeadline) {
+		if f, err := sup.CaptureFrame(ctx); err == nil && strings.HasSuffix(f.URL, "/dashboard") {
+			reachedDashboard = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !reachedDashboard {
+		if h, hErr := sup.Handoff(ctx, "debug"); hErr == nil {
+			t.Logf("DEBUG after submit tap: url=%q title=%q gate=%q", h.URL, h.Title, h.DetectedGate)
+		}
+		t.Fatalf("did not navigate to /dashboard after submitting login form")
+	}
 
 	// Resume task from waiting_takeover checkpoint.
 	if err := client.Send("takeover.resume", map[string]any{"task_id": tk.ID}); err != nil {

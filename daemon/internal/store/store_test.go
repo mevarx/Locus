@@ -273,4 +273,126 @@ func TestSkillsCRUD(t *testing.T) {
 	}
 }
 
+func TestMemoriesFourCategoryCRUD(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	// Reject invalid category.
+	if _, err := s.UpsertMemory(ctx, &Memory{Scope: "global", Category: "bogus", Key: "k", Value: "v"}); err == nil {
+		t.Fatalf("expected error for invalid memory category")
+	}
+
+	cats := []string{MemoryPreference, MemoryFact, MemoryPlaybook, MemoryCorrection}
+	var ids []string
+	for _, cat := range cats {
+		m, err := s.UpsertMemory(ctx, &Memory{
+			Scope:    "global",
+			Category: cat,
+			Key:      "key-" + cat,
+			Value:    "val-1",
+		})
+		if err != nil {
+			t.Fatalf("UpsertMemory %s: %v", cat, err)
+		}
+		ids = append(ids, m.ID)
+	}
+
+	// Upsert updates existing row in place instead of duplicating.
+	updated, err := s.UpsertMemory(ctx, &Memory{
+		Scope:    "global",
+		Category: MemoryFact,
+		Key:      "key-" + MemoryFact,
+		Value:    "val-2",
+	})
+	if err != nil || updated.ID != ids[1] || updated.Value != "val-2" {
+		t.Fatalf("expected in-place upsert, got %+v err=%v", updated, err)
+	}
+
+	// Filter by category.
+	facts, err := s.ListMemoriesFiltered(ctx, "global", MemoryFact)
+	if err != nil || len(facts) != 1 || facts[0].Value != "val-2" {
+		t.Fatalf("unexpected filtered facts: %+v err=%v", facts, err)
+	}
+
+	// UpdateMemory & DeleteMemory.
+	mod, err := s.UpdateMemory(ctx, ids[0], "pref-updated")
+	if err != nil || mod.Value != "pref-updated" {
+		t.Fatalf("UpdateMemory: %+v err=%v", mod, err)
+	}
+	if err := s.DeleteMemory(ctx, ids[3]); err != nil {
+		t.Fatalf("DeleteMemory: %v", err)
+	}
+	rem, err := s.ListMemories(ctx, "global")
+	if err != nil || len(rem) != 3 {
+		t.Fatalf("expected 3 memories remaining, got %+v err=%v", rem, err)
+	}
+}
+
+func TestRoutinesCRUDAndLedger(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	bot, err := s.EnsureDefaultBot(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("EnsureDefaultBot: %v", err)
+	}
+
+	if _, err := s.CreateRoutine(ctx, &Routine{BotID: bot.ID, TriggerType: "invalid", ScheduleExpr: "@hourly", Enabled: true}); err == nil {
+		t.Fatalf("expected invalid trigger_type error")
+	}
+
+	r1, err := s.CreateRoutine(ctx, &Routine{
+		BotID:        bot.ID,
+		TriggerType:  "cron",
+		ScheduleExpr: "@hourly",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("CreateRoutine r1: %v", err)
+	}
+	r2, err := s.CreateRoutine(ctx, &Routine{
+		BotID:        bot.ID,
+		TriggerType:  "proactive_idle",
+		ScheduleExpr: "@daily",
+		Enabled:      false,
+	})
+	if err != nil {
+		t.Fatalf("CreateRoutine r2: %v", err)
+	}
+
+	enabled, err := s.ListRoutines(ctx, true)
+	if err != nil || len(enabled) != 1 || enabled[0].ID != r1.ID {
+		t.Fatalf("expected 1 enabled routine, got %+v err=%v", enabled, err)
+	}
+	all, err := s.ListRoutines(ctx, false)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 total routines, got %+v err=%v", all, err)
+	}
+
+	if err := s.UpdateRoutineLedger(ctx, r1.ID, `{"k":"v"}`, 0, 2); err != nil {
+		t.Fatalf("UpdateRoutineLedger: %v", err)
+	}
+	got, err := s.GetRoutine(ctx, r1.ID)
+	if err != nil || got.StateJSON != `{"k":"v"}` || got.LastInputCount != 0 || got.ConsecutiveZeroInputs != 2 {
+		t.Fatalf("unexpected ledger state: %+v err=%v", got, err)
+	}
+
+	if err := s.SetRoutineEnabled(ctx, r2.ID, true); err != nil {
+		t.Fatalf("SetRoutineEnabled: %v", err)
+	}
+	if err := s.DeleteRoutine(ctx, r1.ID); err != nil {
+		t.Fatalf("DeleteRoutine: %v", err)
+	}
+	if _, err := s.GetRoutine(ctx, r1.ID); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
 func strPtr(s string) *string { return &s }

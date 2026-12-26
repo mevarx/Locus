@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mevarx/locus/daemon/internal/autonomy"
 	"github.com/mevarx/locus/daemon/internal/browser"
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/store"
@@ -64,6 +65,7 @@ type Server struct {
 	store      *store.Store
 	engine     *runtime.Engine
 	browser    *browser.Supervisor
+	autonomy   *autonomy.Runner
 	logger     *slog.Logger
 
 	ln     net.Listener
@@ -71,6 +73,18 @@ type Server struct {
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
 	closed bool
+}
+
+func (s *Server) SetAutonomy(r *autonomy.Runner) {
+	s.mu.Lock()
+	s.autonomy = r
+	s.mu.Unlock()
+}
+
+func (s *Server) getAutonomy() *autonomy.Runner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.autonomy
 }
 
 func (s *Server) SetBrowser(sup *browser.Supervisor) {
@@ -624,6 +638,146 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				continue
 			}
 			_ = writer.sendKind(0, "skill.list", map[string]any{"skills": skills})
+
+		case "memory.list":
+			var req struct {
+				Scope    string `json:"scope"`
+				Category string `json:"category"`
+			}
+			_ = json.Unmarshal(frame.Payload, &req)
+			mems, err := s.store.ListMemoriesFiltered(ctx, req.Scope, req.Category)
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "memory.list", map[string]any{"memories": mems})
+
+		case "memory.upsert":
+			var req struct {
+				Scope        string `json:"scope"`
+				Category     string `json:"category"`
+				Key          string `json:"key"`
+				Value        string `json:"value"`
+				SourceTaskID string `json:"source_task_id"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			m, err := s.store.UpsertMemory(ctx, &store.Memory{
+				Scope:        req.Scope,
+				Category:     req.Category,
+				Key:          req.Key,
+				Value:        req.Value,
+				SourceTaskID: req.SourceTaskID,
+			})
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "memory.upserted", map[string]any{"memory": m})
+
+		case "memory.delete":
+			var req struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			if err := s.store.DeleteMemory(ctx, req.ID); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "memory.deleted", map[string]any{"deleted": true, "id": req.ID})
+
+		case "routine.list":
+			var req struct {
+				EnabledOnly bool `json:"enabled_only"`
+			}
+			_ = json.Unmarshal(frame.Payload, &req)
+			rts, err := s.store.ListRoutines(ctx, req.EnabledOnly)
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "routine.list", map[string]any{"routines": rts})
+
+		case "routine.create":
+			var req struct {
+				BotID        string `json:"bot_id"`
+				TriggerType  string `json:"trigger_type"`
+				ScheduleExpr string `json:"schedule_expr"`
+				SkillID      string `json:"skill_id"`
+				Enabled      *bool  `json:"enabled"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			if err := autonomy.ValidateSchedule(req.ScheduleExpr); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			enabled := true
+			if req.Enabled != nil {
+				enabled = *req.Enabled
+			}
+			botID := req.BotID
+			if strings.TrimSpace(botID) == "" {
+				botID = store.DefaultBotID
+			}
+			rt, err := s.store.CreateRoutine(ctx, &store.Routine{
+				BotID:        botID,
+				TriggerType:  req.TriggerType,
+				ScheduleExpr: req.ScheduleExpr,
+				SkillID:      req.SkillID,
+				Enabled:      enabled,
+			})
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "routine.created", map[string]any{"routine": rt})
+
+		case "routine.run":
+			ar := s.getAutonomy()
+			if ar == nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": "autonomy runner not configured"})
+				continue
+			}
+			var req struct {
+				RoutineID string `json:"routine_id"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			outcome, err := ar.RunRoutineNow(ctx, req.RoutineID)
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "routine.run.ok", map[string]any{"outcome": outcome})
+
+		case "bot.handoff":
+			var req struct {
+				FromBotID    string `json:"from_bot_id"`
+				ToBotID      string `json:"to_bot_id"`
+				ThreadID     string `json:"thread_id"`
+				Prompt       string `json:"prompt"`
+				InheritTaint bool   `json:"inherit_taint"`
+			}
+			if err := json.Unmarshal(frame.Payload, &req); err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			child, err := s.engine.SubmitHandoff(ctx, req.FromBotID, req.ToBotID, req.ThreadID, req.Prompt, req.InheritTaint)
+			if err != nil {
+				_ = writer.sendKind(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = writer.sendKind(0, "bot.handoff.ok", map[string]any{"task_id": child.ID, "tainted": child.Tainted})
 
 		default:
 			_ = writer.sendKind(0, "error", map[string]any{"error": fmt.Sprintf("unknown frame kind %q", frame.Kind)})

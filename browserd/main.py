@@ -60,11 +60,20 @@ class BrowserWorker:
         self._browser = None
         self._page = None
 
-    def _page_summary(self, page):
+    def _live_url(self, page):
         try:
-            url = page.url or ""
+            u = page.evaluate("() => location.href")
+            if u:
+                return str(u)
         except Exception:
-            url = ""
+            pass
+        try:
+            return page.url or ""
+        except Exception:
+            return ""
+
+    def _page_summary(self, page):
+        url = self._live_url(page)
         try:
             title = page.title() or ""
         except Exception:
@@ -205,13 +214,14 @@ class BrowserWorker:
             parent = os.path.dirname(out_file)
             if parent:
                 os.makedirs(parent, exist_ok=True)
+            live_url = self._live_url(page)
             with open(out_file, "w", encoding="utf-8") as f:
-                json.dump({"url": page.url, "count": len(items), "items": items}, f, indent=2)
+                json.dump({"url": live_url, "count": len(items), "items": items}, f, indent=2)
             return {
                 "id": req_id,
                 "ok": True,
                 "untrusted": True,
-                "url": page.url,
+                "url": live_url,
                 "out_file": out_file,
                 "count": len(items),
             }
@@ -241,7 +251,7 @@ class BrowserWorker:
                 "id": req_id,
                 "ok": True,
                 "untrusted": True,
-                "url": page.url or "",
+                "url": self._live_url(page),
                 "jpeg_base64": b64,
                 "width": VIEWPORT_W,
                 "height": VIEWPORT_H,

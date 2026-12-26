@@ -250,3 +250,144 @@ func TestEngineStepBudgetFailure(t *testing.T) {
 
 	waitForTaskStatus(t, st, task.ID, store.TaskFailed)
 }
+
+func TestEngineBotHandoffTaintInheritanceAndReadOnlyTask(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	botA, _ := st.CreateBot(ctx, &store.Bot{
+		ID:               "bot-a",
+		Name:             "Triage",
+		SystemPrompt:     "triage",
+		Model:            "scripted",
+		AllowedToolsJSON: `["*"]`,
+		PolicyRulesJSON:  `[{"tool":"*","action":"always_allow"}]`,
+		WorkspacePath:    t.TempDir(),
+	})
+	botB, _ := st.CreateBot(ctx, &store.Bot{
+		ID:               "bot-b",
+		Name:             "Coder",
+		SystemPrompt:     "coder",
+		Model:            "scripted",
+		AllowedToolsJSON: `["*"]`,
+		PolicyRulesJSON:  `[{"tool":"*","action":"always_allow"}]`,
+		WorkspacePath:    t.TempDir(),
+	})
+
+	untrusted := &fakeTool{
+		meta: policy.ToolMeta{Name: "web.read", UntrustedSource: true, ReadOnly: true, DefaultAction: policy.DecisionAllow},
+		fn:   func(_ map[string]any) (ToolOutput, error) { return ToolOutput{Data: map[string]any{"x": 1}, Untrusted: true}, nil },
+	}
+	push := &fakeTool{
+		meta: policy.ToolMeta{Name: "git.push", SideEffect: true, DefaultAction: policy.DecisionAsk},
+	}
+	writer := &fakeTool{
+		meta: policy.ToolMeta{Name: "workspace.write", ReadOnly: false, DefaultAction: policy.DecisionAllow},
+	}
+	reg := NewRegistry()
+	reg.Register(untrusted)
+	reg.Register(push)
+	reg.Register(writer)
+
+	var eng *Engine
+	var sawMemories atomic.Int32
+	llm := &ScriptedLLMClient{Fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+		if len(req.Memories) > 0 {
+			sawMemories.Add(1)
+		}
+		switch req.Bot.ID {
+		case botA.ID:
+			switch req.Task.StepCount {
+			case 0:
+				return LLMResponse{ToolCall: &ProposedToolCall{Name: "web.read", Args: map[string]any{}}}, nil
+			case 1:
+				return LLMResponse{ToolCall: &ProposedToolCall{Name: "bot.handoff", Args: map[string]any{
+					"target_bot_id": botB.ID,
+					"prompt":        "push the change",
+				}}}, nil
+			default:
+				return LLMResponse{Text: "handed off"}, nil
+			}
+		case botB.ID:
+			if req.Task.StepCount == 0 {
+				return LLMResponse{ToolCall: &ProposedToolCall{Name: "git.push", Args: map[string]any{"branch": "agent/fix"}}}, nil
+			}
+			return LLMResponse{Text: "done"}, nil
+		}
+		return LLMResponse{Text: "ok"}, nil
+	}}
+
+	eng = NewEngine(st, llm, reg, nil, Config{Workers: 2})
+	RegisterMilestone4Tools(reg, st, eng)
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer eng.Stop()
+
+	if _, err := st.UpsertMemory(ctx, &store.Memory{Scope: "global", Category: store.MemoryPreference, Key: "tone", Value: "concise"}); err != nil {
+		t.Fatal(err)
+	}
+
+	parent, err := eng.SubmitChat(ctx, "thr-handoff", botA.ID, "triage and handoff")
+	if err != nil {
+		t.Fatalf("SubmitChat: %v", err)
+	}
+	waitForTaskStatus(t, st, parent.ID, store.TaskCompleted)
+
+	// Child task on bot-b MUST inherit taint and pause in waiting_approval for git.push.
+	deadline := time.Now().Add(5 * time.Second)
+	var child *store.Task
+	for time.Now().Before(deadline) {
+		tasks, _ := st.ListTasks(ctx, "thr-handoff")
+		for i := range tasks {
+			if tasks[i].BotID == botB.ID {
+				child = &tasks[i]
+				break
+			}
+		}
+		if child != nil && child.Status == store.TaskWaitingApproval {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if child == nil || !child.Tainted || child.Status != store.TaskWaitingApproval {
+		t.Fatalf("expected tainted waiting_approval child task on bot-b, got %+v", child)
+	}
+	if push.calls.Load() != 0 {
+		t.Fatalf("expected git.push blocked by inherited taint")
+	}
+	if sawMemories.Load() == 0 {
+		t.Fatalf("expected global memory to be injected into LLMRequest.Memories")
+	}
+
+	// ReadOnlyOnly task MUST block non-read-only writer tool even with always_allow: *.
+	llmRO := &ScriptedLLMClient{Fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+		if req.Task.StepCount == 0 {
+			return LLMResponse{ToolCall: &ProposedToolCall{Name: "workspace.write", Args: map[string]any{}}}, nil
+		}
+		return LLMResponse{Text: "ro done"}, nil
+	}}
+	engRO := NewEngine(st, llmRO, reg, nil, Config{Workers: 1})
+	if err := engRO.Start(ctx); err != nil {
+		t.Fatalf("Start engRO: %v", err)
+	}
+	defer engRO.Stop()
+
+	roTask, err := engRO.SubmitTask(ctx, SubmitTaskOpts{
+		ThreadID:     "thr-ro",
+		BotID:        botA.ID,
+		Text:         "idle check",
+		ReadOnlyOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("SubmitTask RO: %v", err)
+	}
+	waitForTaskStatus(t, st, roTask.ID, store.TaskCompleted)
+	if writer.calls.Load() != 0 {
+		t.Fatalf("proactive_idle read_only violated: workspace.write executed %d times", writer.calls.Load())
+	}
+}

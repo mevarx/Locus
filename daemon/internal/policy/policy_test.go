@@ -145,3 +145,41 @@ func TestEvaluatePrecedenceAndTaintEscalation(t *testing.T) {
 		t.Fatalf("expected local non-network sandbox.exec to stay allowed, got %+v", res)
 	}
 }
+
+func TestEvaluateProactiveIdleReadOnlyRestriction(t *testing.T) {
+	bot := &store.Bot{
+		ID:               "bot-proactive",
+		AllowedToolsJSON: `["*"]`,
+		PolicyRulesJSON:  `[{"tool":"*","action":"always_allow"}]`,
+	}
+	task := &store.Task{ID: "t-idle", StepCount: 0, MaxSteps: 10, CostUSD: 0, MaxCostUSD: 1}
+
+	// read_only tool is allowed.
+	res := Evaluate(EvaluationInput{
+		Task:         task,
+		Bot:          bot,
+		Tool:         ToolMeta{Name: "workspace.read", ReadOnly: true, DefaultAction: DecisionAllow},
+		ReadOnlyOnly: true,
+	})
+	if res.Decision != DecisionAllow {
+		t.Fatalf("expected read_only tool allowed in proactive_idle, got %+v", res)
+	}
+
+	// Non-read-only tools MUST be blocked even with always_allow: * and HasApprovedGrant: true.
+	for _, meta := range []ToolMeta{
+		{Name: "sandbox.exec", ReadOnly: false, DefaultAction: DecisionAllow},
+		{Name: "workspace.write", ReadOnly: false, DefaultAction: DecisionAllow},
+		{Name: "git.push", ReadOnly: false, SideEffect: true},
+	} {
+		res = Evaluate(EvaluationInput{
+			Task:             task,
+			Bot:              bot,
+			Tool:             meta,
+			ReadOnlyOnly:     true,
+			HasApprovedGrant: true,
+		})
+		if res.Decision != DecisionBlock {
+			t.Fatalf("expected %s blocked in proactive_idle read_only mode, got %+v", meta.Name, res)
+		}
+	}
+}
