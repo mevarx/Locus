@@ -26,6 +26,7 @@ type LLMRequest struct {
 	Messages []store.Message
 	Steps    []store.TaskStep
 	Tools    []ToolDescriptor
+	Memories []store.Memory
 }
 
 type ToolDescriptor struct {

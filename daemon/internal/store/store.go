@@ -277,6 +277,7 @@ func (s *Store) EnsureDefaultBot(ctx context.Context, workspaceRoot string) (*Bo
 		"gmail.read", "gmail.send", "gmail.trash",
 		"delegate.cli",
 		"browser.open", "browser.interact", "browser.collect", "browser.handoff", "browser.replay_skill",
+		"bot.handoff", "memory.get", "memory.set", "memory.delete",
 	})
 	rules, _ := json.Marshal([]map[string]any{})
 	bot = &Bot{
@@ -1056,7 +1057,22 @@ func (s *Store) RevokePairedDevice(ctx context.Context, deviceID string) error {
 
 // --- Memories ---
 
+func isValidMemoryCategory(cat string) bool {
+	switch cat {
+	case MemoryPreference, MemoryFact, MemoryPlaybook, MemoryCorrection:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Store) InsertMemory(ctx context.Context, m *Memory) (*Memory, error) {
+	if !isValidMemoryCategory(m.Category) {
+		return nil, fmt.Errorf("invalid memory category %q (want preference, fact, playbook, or correction)", m.Category)
+	}
+	if strings.TrimSpace(m.Scope) == "" || strings.TrimSpace(m.Key) == "" {
+		return nil, errors.New("memory scope and key are required")
+	}
 	if m.ID == "" {
 		m.ID = "mem-" + uuid.NewString()
 	}
@@ -1076,12 +1092,79 @@ func (s *Store) InsertMemory(ctx context.Context, m *Memory) (*Memory, error) {
 	return m, nil
 }
 
+func (s *Store) UpsertMemory(ctx context.Context, m *Memory) (*Memory, error) {
+	if !isValidMemoryCategory(m.Category) {
+		return nil, fmt.Errorf("invalid memory category %q (want preference, fact, playbook, or correction)", m.Category)
+	}
+	if strings.TrimSpace(m.Scope) == "" || strings.TrimSpace(m.Key) == "" {
+		return nil, errors.New("memory scope and key are required")
+	}
+	var existingID string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id FROM memories WHERE scope = ? AND category = ? AND key = ? LIMIT 1
+	`, m.Scope, m.Category, m.Key).Scan(&existingID)
+	if err == nil {
+		now := time.Now().UTC()
+		var sourceArg any
+		if m.SourceTaskID != "" {
+			sourceArg = m.SourceTaskID
+		}
+		if _, err := s.db.ExecContext(ctx, `
+			UPDATE memories SET value = ?, source_task_id = COALESCE(?, source_task_id), updated_at = ? WHERE id = ?
+		`, m.Value, sourceArg, formatTime(now), existingID); err != nil {
+			return nil, fmt.Errorf("update existing memory: %w", err)
+		}
+		m.ID = existingID
+		m.UpdatedAt = now
+		return m, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("lookup memory for upsert: %w", err)
+	}
+	return s.InsertMemory(ctx, m)
+}
+
+func (s *Store) GetMemory(ctx context.Context, id string) (*Memory, error) {
+	var m Memory
+	var source sql.NullString
+	var updated any
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, scope, category, key, value, source_task_id, updated_at FROM memories WHERE id = ?
+	`, id).Scan(&m.ID, &m.Scope, &m.Category, &m.Key, &m.Value, &source, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get memory: %w", err)
+	}
+	if source.Valid {
+		m.SourceTaskID = source.String
+	}
+	m.UpdatedAt = parseTime(updated)
+	return &m, nil
+}
+
 func (s *Store) ListMemories(ctx context.Context, scope string) ([]Memory, error) {
-	q := `SELECT id, scope, category, key, value, source_task_id, updated_at FROM memories`
+	return s.ListMemoriesFiltered(ctx, scope, "")
+}
+
+func (s *Store) ListMemoriesFiltered(ctx context.Context, scope, category string) ([]Memory, error) {
+	var where []string
 	var args []any
 	if scope != "" {
-		q += ` WHERE scope = ?`
+		where = append(where, "scope = ?")
 		args = append(args, scope)
+	}
+	if category != "" {
+		if !isValidMemoryCategory(category) {
+			return nil, fmt.Errorf("invalid memory category %q", category)
+		}
+		where = append(where, "category = ?")
+		args = append(args, category)
+	}
+	q := `SELECT id, scope, category, key, value, source_task_id, updated_at FROM memories`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
 	}
 	q += ` ORDER BY updated_at ASC`
 
@@ -1106,6 +1189,151 @@ func (s *Store) ListMemories(ctx context.Context, scope string) ([]Memory, error
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) UpdateMemory(ctx context.Context, id, value string) (*Memory, error) {
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(ctx, `UPDATE memories SET value = ?, updated_at = ? WHERE id = ?`, value, formatTime(now), id)
+	if err != nil {
+		return nil, fmt.Errorf("update memory: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetMemory(ctx, id)
+}
+
+func (s *Store) DeleteMemory(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM memories WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete memory: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Routines ---
+
+func (s *Store) CreateRoutine(ctx context.Context, r *Routine) (*Routine, error) {
+	if r.TriggerType != "cron" && r.TriggerType != "webhook" && r.TriggerType != "proactive_idle" {
+		return nil, fmt.Errorf("invalid routine trigger_type %q (want cron, webhook, or proactive_idle)", r.TriggerType)
+	}
+	if strings.TrimSpace(r.BotID) == "" || strings.TrimSpace(r.ScheduleExpr) == "" {
+		return nil, errors.New("routine bot_id and schedule_expr are required")
+	}
+	if r.ID == "" {
+		r.ID = "rout-" + uuid.NewString()
+	}
+	if strings.TrimSpace(r.StateJSON) == "" {
+		r.StateJSON = "{}"
+	}
+	if r.LastInputCount == 0 && r.ConsecutiveZeroInputs == 0 {
+		r.LastInputCount = -1
+	}
+	var skillArg any
+	if r.SkillID != "" {
+		skillArg = r.SkillID
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO routines (id, bot_id, trigger_type, schedule_expr, skill_id, state_json, last_input_count, consecutive_zero_inputs, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, r.ID, r.BotID, r.TriggerType, r.ScheduleExpr, skillArg, r.StateJSON, r.LastInputCount, r.ConsecutiveZeroInputs, boolToInt(r.Enabled))
+	if err != nil {
+		return nil, fmt.Errorf("insert routine: %w", err)
+	}
+	return r, nil
+}
+
+func scanRoutine(sc interface{ Scan(...any) error }) (*Routine, error) {
+	var r Routine
+	var skillID sql.NullString
+	var enabled int
+	if err := sc.Scan(&r.ID, &r.BotID, &r.TriggerType, &r.ScheduleExpr, &skillID, &r.StateJSON, &r.LastInputCount, &r.ConsecutiveZeroInputs, &enabled); err != nil {
+		return nil, err
+	}
+	if skillID.Valid {
+		r.SkillID = skillID.String
+	}
+	r.Enabled = enabled != 0
+	return &r, nil
+}
+
+func (s *Store) GetRoutine(ctx context.Context, id string) (*Routine, error) {
+	r, err := scanRoutine(s.db.QueryRowContext(ctx, `
+		SELECT id, bot_id, trigger_type, schedule_expr, skill_id, state_json, last_input_count, consecutive_zero_inputs, enabled
+		FROM routines WHERE id = ?
+	`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get routine: %w", err)
+	}
+	return r, nil
+}
+
+func (s *Store) ListRoutines(ctx context.Context, enabledOnly bool) ([]Routine, error) {
+	q := `SELECT id, bot_id, trigger_type, schedule_expr, skill_id, state_json, last_input_count, consecutive_zero_inputs, enabled FROM routines`
+	if enabledOnly {
+		q += ` WHERE enabled = 1`
+	}
+	q += ` ORDER BY id ASC`
+
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("list routines: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Routine
+	for rows.Next() {
+		r, err := scanRoutine(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan routine: %w", err)
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateRoutineLedger(ctx context.Context, id, stateJSON string, lastInputCount, consecutiveZeroInputs int) error {
+	if strings.TrimSpace(stateJSON) == "" {
+		stateJSON = "{}"
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE routines SET state_json = ?, last_input_count = ?, consecutive_zero_inputs = ? WHERE id = ?
+	`, stateJSON, lastInputCount, consecutiveZeroInputs, id)
+	if err != nil {
+		return fmt.Errorf("update routine ledger: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) SetRoutineEnabled(ctx context.Context, id string, enabled bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE routines SET enabled = ? WHERE id = ?`, boolToInt(enabled), id)
+	if err != nil {
+		return fmt.Errorf("set routine enabled: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteRoutine(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM routines WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete routine: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // --- Skills ---
