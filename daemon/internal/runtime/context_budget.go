@@ -9,7 +9,7 @@ import (
 
 const (
 	// DefaultContextWindowTokens is a safe default budget for OpenAI-compatible endpoints.
-	// Override via LLM_CONTEXT_WINDOW (e.g. 1048576 for CheapLLM qwen4-35b-a3b).
+	// Override via LLM_CONTEXT_WINDOW (e.g. 200000 or 1048576 depending on provider/model).
 	DefaultContextWindowTokens = 128000
 	defaultOutputReserveTokens = 4096
 )

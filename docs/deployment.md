@@ -41,9 +41,19 @@ Edit `/etc/locus/locus.env` to configure secrets and listeners:
 # LLM_BASE_URL=https://api.openai.com/v1
 # LLM_API_KEY=
 
-# Free $0 inference option (CheapLLM: qwen4-35b-a3b / API model ID qwen4-a35-a3b)
-# LLM_BASE_URL=https://cheapllm.shop/v1
-# LLM_API_KEY=<CHEAPLLM_API_KEY>
+# Popular OpenAI-compatible alternatives:
+# OpenCode Zen:  LLM_BASE_URL=https://opencode.ai/zen/v1
+# Command Code:  LLM_BASE_URL=https://api.commandcode.ai/provider/v1
+# OpenKodo:      LLM_BASE_URL=https://api.openkodo.ai/v1
+# Kilo Gateway:  LLM_BASE_URL=https://ai-gateway.kilo.ai/api/v1
+# OpenRouter:    LLM_BASE_URL=https://openrouter.ai/api/v1
+# NVIDIA NIM:    LLM_BASE_URL=https://integrate.api.nvidia.com/v1
+# Google Gemini: LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+# Groq:          LLM_BASE_URL=https://api.groq.com/openai/v1
+# Cerebras:      LLM_BASE_URL=https://api.cerebras.ai/v1
+# DeepSeek:      LLM_BASE_URL=https://api.deepseek.com/v1
+# Ollama local:  LLM_BASE_URL=http://127.0.0.1:11434/v1
+# CheapLLM:      LLM_BASE_URL=https://cheapllm.shop/v1  (paid credit required)
 
 # Primary MCP Gateway (Open Connector — Cloud or self-hosted)
 # OPEN_CONNECTOR_MCP_URL=https://api.openconnector.dev/mcp
@@ -112,32 +122,50 @@ Keep permissions restrictive (`root:locus`, mode `0640`). These secrets are read
 
 ---
 
-## 6. Zero-Cost Deployment on Altare + CheapLLM ($0/month)
+## 6. Deployment on Altare + OpenAI-Compatible APIs
 
-### Free LLM Backend: CheapLLM (`qwen4-35b-a3b`)
+### Supported OpenAI-Compatible LLM Backends
 
-- **Cost:** $0 — no hourly limit, no credit required.
-- **Limits & capabilities:** Up to 4 concurrent requests per account, 1,048,576-token context window, multimodal image input, `/v1/chat/completions`, `/v1/messages` (Claude Code), and web chat.
+Locus works with any OpenAI-compatible `/v1/chat/completions` API via `LLM_BASE_URL`, `LLM_API_KEY`, and `--model <model-id>`:
+
+| Provider | `LLM_BASE_URL` | Example `--model` | Notes |
+| :--- | :--- | :--- | :--- |
+| **OpenCode Zen** | `https://opencode.ai/zen/v1` | Check `/models` | Rotating free & paid models (`https://opencode.ai/zen/v1/models`). Free-tier models may require the OpenCode client (`HTTP 403` externally). |
+| **Command Code** | `https://api.commandcode.ai/provider/v1` | Check `/models` | OpenAI-compatible provider API (`/chat/completions`, `/responses`, `/messages`, `/models`). |
+| **OpenKodo** | `https://api.openkodo.ai/v1` | Check `/models` | OpenAI-compatible chat & responses API (keys typically start with `ok_live_`). |
+| **Kilo Gateway** | `https://ai-gateway.kilo.ai/api/v1` | Check `/models` | Drop-in OpenAI-compatible multi-model gateway from Kilo Code. |
+| **OpenRouter** | `https://openrouter.ai/api/v1` | `openrouter/free` | Unified gateway with `:free` and paid models. |
+| **NVIDIA NIM** | `https://integrate.api.nvidia.com/v1` | Check `/models` | Free developer prototyping tier for open-weight models. |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | Official OpenAI-compat endpoint with AI Studio free tier. |
+| **Groq** | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | Fast inference with free developer tier. |
+| **Cerebras** | `https://api.cerebras.ai/v1` | `llama3.1-8b` | High-throughput OpenAI-compatible API. |
+| **DeepSeek** | `https://api.deepseek.com/v1` | `deepseek-chat` | Official DeepSeek API (requires API credit). |
+| **OpenAI** | `https://api.openai.com/v1` | `gpt-4o-mini` | Default `--model` when unset. |
+| **Ollama (local)** | `http://127.0.0.1:11434/v1` | `qwen2.5-coder:7b` | Self-hosted local models, no API key needed. |
+| **CheapLLM** | `https://cheapllm.shop/v1` | `qwen4-35b-a3b` | Paid credit now required on all models (`HTTP 402` without credit). |
+
 - **Quick curl verification:**
   ```bash
-  curl https://cheapllm.shop/v1/chat/completions \
-    -H "Authorization: Bearer $CHEAPLLM_API_KEY" \
+  curl "$LLM_BASE_URL/chat/completions" \
+    -H "Authorization: Bearer $LLM_API_KEY" \
     -H "Content-Type: application/json" \
     -d '{
-      "model": "qwen4-a35-a3b",
+      "model": "<model-id>",
       "messages": [{"role": "user", "content": "Hello!"}]
     }'
   ```
-- **Configure in `locusd`:** Set `LLM_BASE_URL=https://cheapllm.shop/v1` and `LLM_API_KEY=<CHEAPLLM_API_KEY>` in `/etc/locus/locus.env`, and pass `--llm openai --model qwen4-a35-a3b` via a systemd drop-in override:
+- **Configure in `locusd`:** Set `LLM_BASE_URL` and `LLM_API_KEY` in `/etc/locus/locus.env`, and pass `--llm openai --model <model-id>` via a systemd drop-in override:
   ```bash
   sudo mkdir -p /etc/systemd/system/locusd.service.d
   cat <<'EOF' | sudo tee /etc/systemd/system/locusd.service.d/model.conf
   [Service]
   ExecStart=
-  ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots --llm openai --model qwen4-a35-a3b
+  ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots --llm openai --model <model-id>
   EOF
   sudo systemctl daemon-reload && sudo systemctl restart locusd.service
   ```
+
+> **Windows PowerShell tip:** When piping `LLM_API_KEY` over SSH into `/etc/locus/locus.env`, always strip `\r` with `tr -d '\r'` so Go's `net/http` client doesn't reject the `Authorization` header with `invalid header field value`.
 
 ### Altare Free Tier Breakdown ([docs.altare.gg/platform/plans](https://docs.altare.gg/platform/plans))
 
@@ -147,22 +175,39 @@ Keep permissions restrictive (`root:locus`, mode `0640`). These secrets are read
   - **Altare Plus ($7.99/mo):** up to 3 VMs with **6 vCPUs, 12 GB RAM, 180 GB disk** included and `--auto-stop off` for uninterrupted 24/7 operation.
 - **Altare Go:** Up to 3 concurrent ephemeral Debian 13 containers (4 CPUs, 8 GB RAM, 40 GB disk, `10m`–`12h` TTL) for builds and testing.
 
-### Provisioning & Agent VM Tuning with `altr` (`v0.8.1+`)
+### Provisioning & SSH Access with `altr` (`v0.8.1+`)
 
-1. **Install & authenticate:**
+1. **Generate an SSH key pair** (and paste `~/.ssh/id_ed25519.pub` into the Altare dashboard when creating a VM/sandbox):
+   ```bash
+   ssh-keygen -t ed25519 -C "locus-vm"
+   cat ~/.ssh/id_ed25519.pub
+   ```
+2. **Install & authenticate:**
    ```bash
    curl -fsSL https://altare.gg/install.sh | sh
    altr login
    ```
    *(For headless CI or remote agents without a browser, run `altr token` on a signed-in machine and export `ALTARE_TOKEN` on the remote host.)*
-2. **Create a Debian 13 Workstation VM:**
+3. **Create and connect to a Debian 13 host:**
    ```bash
+   # Workstation VM (recommended — supports systemd + bwrap):
    altr experiments join workstations
    altr ws create locus --distro debian-13 --vcpus 2 --memory 4G --disk 32G --preset developer --wait
    altr ws ssh locus
+
+   # Or Team Pool Sandbox (container, PID 1 = tini, no systemd, bwrap falls back to restricted):
+   altr server create locus --template "Debian 13" --location us-iad --memory 2048 --disk 8192 --cpu 150
+   ssh -o ConnectTimeout=30 -p <port> root@<host>
    ```
-3. **Expose `/v1/ws` securely:**
+4. **Access the Web PWA privately via SSH port forwarding (or publicly via `altr tunnel`):**
    ```bash
+   # Private local testing (keeps port 8787 bound to 127.0.0.1):
+   ssh -o ServerAliveInterval=30 -p <port> -N -L 8787:127.0.0.1:8787 root@<host>
+   # Open http://127.0.0.1:8787, then pair:
+   ssh -o ConnectTimeout=30 -p <port> root@<host> \
+     "/usr/local/bin/locus pair --db /var/lib/locus/locus.db --transport ws://127.0.0.1:8787/v1/ws"
+
+   # Or expose over public HTTPS/wss://:
    altr tunnel 8787
    # Or open a raw TCP port (46000-47999) and terminate TLS with Caddy:
    altr ws ports add locus 8787 --label ws

@@ -158,34 +158,48 @@ See [docs/deployment.md](docs/deployment.md) for full production setup, environm
 
 ---
 
-## $0 / Month Self-Hosting Guide (Altare + CheapLLM)
+## Self-Hosting Guide (Altare + OpenAI-Compatible APIs)
 
-Because `locusd` is engineered to stay under `<= 1.5 GiB` RAM and supports any OpenAI-compatible `/v1/chat/completions` endpoint (`LLM_BASE_URL` + `LLM_API_KEY`), you can run Locus end-to-end at **$0/month** by combining **Altare** for Linux compute and **CheapLLM** for free inference.
+Because `locusd` is engineered to stay under `<= 1.5 GiB` RAM and supports any OpenAI-compatible `/v1/chat/completions` endpoint (`LLM_BASE_URL` + `LLM_API_KEY`), you can host Locus on **Altare** (free tier available) and plug in your preferred LLM provider.
 
-### 1. Free Inference with CheapLLM (`qwen4-35b-a3b`)
+### 1. Popular OpenAI-Compatible API Endpoints
 
-| Model | Pricing & Limits | Capabilities & Endpoints |
-| :--- | :--- | :--- |
-| **`qwen4-35b-a3b`** (API ID: `qwen4-a35-a3b`) | **Free**, no hourly limit, no credit needed | Up to **4 concurrent requests** per account, **1,048,576-token** context window, image reading, `/v1/chat/completions`, `/v1/messages` (Claude Code), and web chat |
+Set `LLM_BASE_URL`, `LLM_API_KEY`, and `--model <model-id>` for any provider below:
 
-Verify your API key directly:
+| Provider | `LLM_BASE_URL` | Example `--model` | Notes |
+| :--- | :--- | :--- | :--- |
+| **OpenCode Zen** | `https://opencode.ai/zen/v1` | Check `/models` | Rotating free & paid models (`https://opencode.ai/zen/v1/models`). Free-tier models may restrict requests to the OpenCode client (`HTTP 403` externally); keyed/paid endpoints work everywhere. |
+| **Command Code** | `https://api.commandcode.ai/provider/v1` | Check `/models` | OpenAI-compatible provider API (`/chat/completions`, `/responses`, `/messages`, `/models`). |
+| **OpenKodo** | `https://api.openkodo.ai/v1` | Check `/models` | OpenAI-compatible chat & responses API (keys typically start with `ok_live_`). |
+| **Kilo Gateway** | `https://ai-gateway.kilo.ai/api/v1` | Check `/models` | Drop-in OpenAI-compatible multi-model gateway from Kilo Code. |
+| **OpenRouter** | `https://openrouter.ai/api/v1` | `openrouter/free` *(or any `:free`/paid ID)* | Unified gateway across hundreds of models; free-tier models available with rate limits. |
+| **NVIDIA NIM** | `https://integrate.api.nvidia.com/v1` | Check `/models` | Free developer prototyping tier hosting Llama, Qwen, DeepSeek, Mistral, and Nemotron open weights. |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | Official OpenAI-compatible endpoint with a generous AI Studio free tier. |
+| **Groq** | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | Fast inference with a free developer tier and OpenAI-compatible API. |
+| **Cerebras** | `https://api.cerebras.ai/v1` | `llama3.1-8b` | High-throughput OpenAI-compatible inference. |
+| **DeepSeek** | `https://api.deepseek.com/v1` | `deepseek-chat` | Official DeepSeek API endpoint (requires API credit). |
+| **OpenAI** | `https://api.openai.com/v1` | `gpt-4o-mini` | Official OpenAI API endpoint (default `--model` when unset). |
+| **Ollama (local)** | `http://127.0.0.1:11434/v1` | `qwen2.5-coder:7b` | Self-hosted local models on CPU/GPU with no API key required. |
+| **CheapLLM** | `https://cheapllm.shop/v1` | `qwen4-35b-a3b` | Paid credit now required on all models (`HTTP 402` without credit). |
+
+Verify any OpenAI-compatible endpoint directly:
 
 ```bash
-curl https://cheapllm.shop/v1/chat/completions \
-  -H "Authorization: Bearer $CHEAPLLM_API_KEY" \
+curl "$LLM_BASE_URL/chat/completions" \
+  -H "Authorization: Bearer $LLM_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen4-a35-a3b",
+    "model": "<model-id>",
     "messages": [{"role": "user", "content": "Hello!"}]
   }'
 ```
 
-Point `locusd` at CheapLLM via environment variables:
+Point `locusd` at your chosen provider via environment variables:
 
 ```bash
-export LLM_BASE_URL="https://cheapllm.shop/v1"
-export LLM_API_KEY="$CHEAPLLM_API_KEY"
-./bin/locus serve --llm openai --model qwen4-a35-a3b
+export LLM_BASE_URL="https://openrouter.ai/api/v1"   # or https://opencode.ai/zen/v1, etc.
+export LLM_API_KEY="$YOUR_API_KEY"
+./bin/locus serve --llm openai --model "<model-id>"
 ```
 
 ### 2. Free Linux Compute on Altare (`docs.altare.gg`)
@@ -195,17 +209,22 @@ Altare's **Always Free** plan ($0/month per team, no credit card required within
 | Altare Option | Always Free Allowance | Best For | Notes |
 | :--- | :--- | :--- | :--- |
 | **Workstations (beta)** | **2 vCPUs, 4 GB RAM, 60 GB disk** across up to 2 VMs (Early Testers via `altr experiments join workstations`) | **Recommended for full Locus** (`systemd`, `bwrap`, Debian 13 kernel, Docker) | Full KVM Linux VM in London (`gb-lon`). Early-tester VMs auto-stop after up to `2h` idle (Altare Plus $7.99/mo unlocks 24/7 `--auto-stop off` and 6 vCPUs / 12 GB / 180 GB). |
-| **Team Resource Pool (Sandboxes / Apps)** | **6 GB RAM, 150% CPU (1.5 vCPUs), 10 GB disk**, 4 server slots, 3 snapshots | **Always-on $0 hosting** | Container-based (no `systemd` — run `locus serve` directly). Also includes 10 GB U3 object storage, 1 GB KV, Postgres, MySQL, Valkey, 3 Queues, 10 Edge Functions, and 5 DNS zones free. |
+| **Team Resource Pool (Sandboxes / Apps)** | **6 GB RAM, 150% CPU (1.5 vCPUs), 10 GB disk**, 4 server slots, 3 snapshots | **Always-on $0 hosting** | Container-based (no `systemd` — run `locus serve` directly; `bwrap` falls back to `restricted` mode). Also includes 10 GB U3 object storage, 1 GB KV, Postgres, MySQL, Valkey, 3 Queues, 10 Edge Functions, and 5 DNS zones free. |
 | **Altare Go** | **4 CPUs, 8 GB RAM, 40 GB disk**, up to 3 concurrent machines (`10m`–`12h` TTL) | **Ephemeral builds, tests & dev** | Starts a root Debian 13 box in seconds with `altr go`; supports pause/resume, fork, expose, and saved images. |
 
-### 3. Step-by-Step $0 Deployment
+### 3. Step-by-Step Deployment
 
-1. **Install the `altr` CLI and sign in** ([docs.altare.gg/cli](https://docs.altare.gg/cli)):
+1. **Generate an SSH key pair** (if you don't already have one) and paste the `.pub` line into your Altare dashboard:
+   ```bash
+   ssh-keygen -t ed25519 -C "locus-vm"
+   cat ~/.ssh/id_ed25519.pub
+   ```
+2. **Install the `altr` CLI and sign in** ([docs.altare.gg/cli](https://docs.altare.gg/cli)):
    ```bash
    curl -fsSL https://altare.gg/install.sh | sh
    altr login
    ```
-2. **Provision your free Debian 13 host:**
+3. **Provision and connect to your free Debian 13 host:**
    - **Option A — Full Debian 13 VM (Workstation Early Tester, supports `systemd` + `bwrap`):**
      ```bash
      altr experiments join workstations
@@ -216,44 +235,69 @@ Altare's **Always Free** plan ($0/month per team, no credit card required within
      ```bash
      altr server create locus --template "Debian 13" --location us-iad --memory 2048 --disk 8192 --cpu 150
      altr ssh locus
+     # Or connect directly using the host/port shown in the Altare dashboard:
+     ssh -o ConnectTimeout=30 -p <port> root@<host>
      ```
-3. **Install Locus on the host:**
+4. **Install Locus on the host:**
    - On a **Workstation (full VM with `systemd`)**, run the standard Debian 13 installer:
      ```bash
      git clone https://github.com/mevarx/Locus.git && cd Locus
      sudo bash deploy/install.sh
      ```
-     Configure `/etc/locus/locus.env` with CheapLLM and your WebSocket listener:
+     Configure `/etc/locus/locus.env` with your chosen OpenAI-compatible endpoint and WebSocket listener:
      ```bash
-     LLM_BASE_URL=https://cheapllm.shop/v1
-     LLM_API_KEY=<your-cheapllm-api-key>
+     LLM_BASE_URL=https://openrouter.ai/api/v1   # or https://opencode.ai/zen/v1, https://api.groq.com/openai/v1, etc.
+     LLM_API_KEY=<your-api-key>
      LOCUS_LISTEN=127.0.0.1:8787
      ```
-     Add a systemd override so `locusd` defaults to `qwen4-a35-a3b`, then start it:
+     Add a systemd override so `locusd` uses your model, then start it:
      ```bash
      sudo mkdir -p /etc/systemd/system/locusd.service.d
      cat <<'EOF' | sudo tee /etc/systemd/system/locusd.service.d/model.conf
      [Service]
      ExecStart=
-     ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots --llm openai --model qwen4-a35-a3b
+     ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots --llm openai --model <model-id>
      EOF
      sudo systemctl daemon-reload && sudo systemctl restart locusd.service
      ```
-   - On a **Sandbox (no `systemd`)**, build and run `locus serve` directly in `tmux` or a background supervisor:
+   - On a **Sandbox (no `systemd`)**, upload or build a static `linux/amd64` binary and run `locus serve` directly in the background (or inside `tmux`):
      ```bash
-     cd daemon && CGO_ENABLED=0 go build -o ../bin/locus ./cmd/locus
-     LLM_BASE_URL="https://cheapllm.shop/v1" LLM_API_KEY="$CHEAPLLM_API_KEY" \
-       LOCUS_LISTEN="127.0.0.1:8787" \
-       ./bin/locus serve --llm openai --model qwen4-a35-a3b
+     # Cross-build locally (optional, saves installing Go on the sandbox):
+     cd daemon && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o ../bin/locus-linux ./cmd/locus
+     scp -P <port> ../bin/locus-linux root@<host>:/usr/local/bin/locus
+
+     # On the sandbox:
+     chmod +x /usr/local/bin/locus
+     mkdir -p /etc/locus /var/lib/locus/bots /run/locus /var/log/locus
+     set -a && . /etc/locus/locus.env && set +a
+     nohup /usr/local/bin/locus serve \
+       --db /var/lib/locus/locus.db \
+       --vault /var/lib/locus/vault.enc \
+       --socket /run/locus/locusd.sock \
+       --workspace-root /var/lib/locus/bots \
+       --listen 127.0.0.1:8787 \
+       --llm openai --model <model-id> \
+       </dev/null >/var/log/locus/locusd.log 2>&1 &
      ```
-4. **Expose the Web App & `/v1/ws` over HTTPS (`wss://`) and pair your browser:**
-   - Use **Altare Tunnels** for an instant public `https://` / `wss://` endpoint without managing TLS certs:
+     > **Windows PowerShell tip:** When piping secrets into `/etc/locus/locus.env` over SSH, strip carriage returns with `tr -d '\r'` so Go's HTTP client never rejects `\r` in the `Authorization` header. To restart on a sandbox, use `pkill -x locus` (not `pkill -f`).
+5. **Access the Web App & `/v1/ws` and pair your browser:**
+   - **Quickest local test (SSH port forward — keeps port `8787` private):**
+     ```bash
+     ssh -o ServerAliveInterval=30 -p <port> -N -L 8787:127.0.0.1:8787 root@<host>
+     ```
+     Then open `http://127.0.0.1:8787` in your browser.
+   - **Public HTTPS / `wss://` (Altare Tunnels):**
      ```bash
      altr tunnel 8787
      ```
      *(Or open a public TCP port with `altr ws ports add locus 8787 --label ws` and put Caddy in front for TLS.)*
-   - Generate your 120-second single-use pairing token and open your Altare Tunnel HTTPS URL in any mobile or desktop browser (and tap **Add to Home Screen** to install the PWA):
+   - Generate a 120-second single-use pairing token:
      ```bash
+     # Over SSH port forward:
+     ssh -o ConnectTimeout=30 -p <port> root@<host> \
+       "/usr/local/bin/locus pair --db /var/lib/locus/locus.db --transport ws://127.0.0.1:8787/v1/ws"
+
+     # Or over Altare Tunnel / TLS domain:
      sudo -u locus /usr/local/bin/locus pair \
        --db /var/lib/locus/locus.db \
        --transport wss://<your-altare-tunnel-host>/v1/ws

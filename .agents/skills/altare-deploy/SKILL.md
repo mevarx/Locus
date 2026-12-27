@@ -1,6 +1,6 @@
 ---
 name: altare-deploy
-description: Install the Altare `altr` CLI, connect the `altr mcp` server, provision a free Debian 13 Workstation VM or Team Pool Sandbox on Altare, deploy and configure `locusd` (with CheapLLM or OpenAI-compatible inference), expose HTTPS/`wss://` via `altr tunnel`, pair the Web PWA or Locus Hub, and monitor or tune the VM. Use when the user asks to set up, deploy, host, tunnel, resize, snapshot, or diagnose Locus on Altare.
+description: Install the Altare `altr` CLI, connect the `altr mcp` server, provision a free Debian 13 Workstation VM or Team Pool Sandbox on Altare, deploy and configure `locusd` (with OpenCode Zen, OpenRouter, Gemini, Groq, OpenAI, or other OpenAI-compatible inference), expose HTTPS/`wss://` via `altr tunnel` or SSH port forwarding, pair the Web PWA or Locus Hub, and monitor or tune the VM. Use when the user asks to set up, deploy, host, tunnel, resize, snapshot, or diagnose Locus on Altare.
 ---
 
 # Altare CLI, MCP & Locus Deployment Skill
@@ -9,7 +9,7 @@ Use this skill to take a fresh environment from zero to a running, paired `locus
 
 ## Guardrails (Always Follow)
 
-1. **Secrets & auth:** Never ask for, print, log, or commit `ALTARE_TOKEN`, `LLM_API_KEY`, `CHEAPLLM_API_KEY`, `OPEN_CONNECTOR_API_KEY`, or raw `pair_token` values. Have the user sign in via `altr login` (or supply `ALTARE_TOKEN` via environment).
+1. **Secrets & auth:** Never ask for, print, log, or commit `ALTARE_TOKEN`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY`, `OPEN_CONNECTOR_API_KEY`, or raw `pair_token` values. Have the user sign in via `altr login` (or supply `ALTARE_TOKEN` via environment).
 2. **Free-tier check first:** Run `altr ws catalog` (or MCP `workstation_catalog`) before creating or resizing VMs. Stop and ask the user before any resize beyond included free quota or any destructive action (delete/restore).
 3. **Locus invariants:** Keep `MemoryMax=1536M` (`deploy/locusd.service`), `/etc/locus/locus.env` owned by `root:locus` mode `0640`, and all secrets strictly inside `locusd` (never passed to child processes).
 4. **Line endings:** Keep `*.sh`, `*.service`, and `*.sql` strictly `LF` (enforced by `.gitattributes`).
@@ -99,16 +99,18 @@ Configure `/etc/locus/locus.env` (mode `0640`, owner `root:locus`) — populate 
 
 ```bash
 # Required keys in /etc/locus/locus.env:
-#   LLM_BASE_URL=https://cheapllm.shop/v1   (or https://api.openai.com/v1)
+#   LLM_BASE_URL=https://openrouter.ai/api/v1   (or https://opencode.ai/zen/v1, https://api.commandcode.ai/provider/v1, https://api.openkodo.ai/v1, https://ai-gateway.kilo.ai/api/v1, https://integrate.api.nvidia.com/v1, https://api.groq.com/openai/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.openai.com/v1)
 #   LLM_API_KEY=<secret>
 #   LOCUS_LISTEN=127.0.0.1:8787
+# Note: CheapLLM (https://cheapllm.shop/v1, model qwen4-35b-a3b) now requires paid credit (HTTP 402 without credit).
+# Note: OpenCode Zen free-tier models rotate and may restrict direct API requests outside the OpenCode client (HTTP 403).
 # Optional:
 #   OPEN_CONNECTOR_MCP_URL=https://api.openconnector.dev/mcp
 #   OPEN_CONNECTOR_API_KEY=<secret>
 #   LOCUS_NOTIFY_URL=<ntfy-or-unifiedpush-url>
 ```
 
-If using CheapLLM (`qwen4-a35-a3b`), add a systemd drop-in override:
+To pass a custom `--model`, add a systemd drop-in override:
 
 ```bash
 altr ws exec locus -- '
@@ -116,7 +118,7 @@ altr ws exec locus -- '
   cat <<'\''EOF'\'' > /etc/systemd/system/locusd.service.d/model.conf
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots --llm openai --model qwen4-a35-a3b
+ExecStart=/usr/local/bin/locus serve --db /var/lib/locus/locus.db --vault /var/lib/locus/vault.enc --socket /run/locus/locusd.sock --workspace-root /var/lib/locus/bots --llm openai --model <model-id>
 EOF
   systemctl daemon-reload
   systemctl restart locusd.service
@@ -125,15 +127,20 @@ EOF
 
 ### On a Team Pool Sandbox (no `systemd`)
 
-SSH in (`altr ssh locus`), build the static binary, and launch `locus serve` directly in `tmux` or a process supervisor:
+SSH in (`altr ssh locus` or `ssh -o ConnectTimeout=30 -p <port> root@<host>`), cross-compile or build the static binary, and launch `locus serve` directly in `tmux` or background (`nohup`):
 
 ```bash
 git clone https://github.com/mevarx/Locus.git && cd Locus/daemon
 CGO_ENABLED=0 go build -o ../bin/locus ./cmd/locus
 cd ..
-LOCUS_LISTEN="127.0.0.1:8787" ./bin/locus serve --llm openai --model qwen4-a35-a3b
+LOCUS_LISTEN="127.0.0.1:8787" ./bin/locus serve --llm openai --model <model-id>
 ```
-*(Pass `LLM_BASE_URL` and `LLM_API_KEY` via the sandbox environment.)*
+*(Pass `LLM_BASE_URL` and `LLM_API_KEY` via `/etc/locus/locus.env` with `tr -d '\r'` to strip Windows CRLF. Restart with `pkill -x locus`, not `pkill -f`. Note that `bwrap` falls back to `restricted` mode in unprivileged containers.)*
+
+For local testing without exposing port `8787` publicly, forward it over SSH:
+```bash
+ssh -o ServerAliveInterval=30 -p <port> -N -L 8787:127.0.0.1:8787 root@<host>
+```
 
 ---
 
