@@ -26,15 +26,7 @@ fi
 grep -qxF 'export PATH="$HOME/.local/go/bin:$HOME/go/bin:$PATH"' "$HOME/.bashrc" || \
   echo 'export PATH="$HOME/.local/go/bin:$HOME/go/bin:$PATH"' >> "$HOME/.bashrc"
 
-# 3. Android CLI (for Milestone 5 Kotlin + Jetpack Compose client)
-export PATH="$HOME/.local/bin:$PATH"
-if ! command -v android >/dev/null 2>&1; then
-  curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
-fi
-grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.bashrc" || \
-  echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
-
-# 4. Python 3.12 virtualenv for browserd (Camoucat + Playwright)
+# 3. Python 3.12 virtualenv for browserd (Camoucat + Playwright)
 VENV_DIR="$HOME/.local/venv/browserd"
 if [ ! -x "$VENV_DIR/bin/python" ]; then
   mkdir -p "$HOME/.local/venv"
@@ -50,7 +42,7 @@ if [ -z "$(find "$HOME/.cache/camoucat/browsers" -maxdepth 3 -name camoucat-bin 
   "$VENV_DIR/bin/python" -m camoucat fetch
 fi
 
-# 5. Pre-fetch Go module dependencies once daemon/go.mod exists
+# 4. Pre-fetch Go module dependencies once daemon/go.mod exists
 if [ -f "daemon/go.mod" ]; then
   (cd daemon && go mod download)
 fi

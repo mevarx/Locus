@@ -87,6 +87,7 @@ type WSServer struct {
 	autonomy *autonomy.Runner
 	mcpMgr   *tools.MCPManager
 	registry *runtime.Registry
+	statusFn func() map[string]any
 	logger   *slog.Logger
 
 	mu          sync.Mutex
@@ -124,6 +125,13 @@ func (s *WSServer) SetMCP(mgr *tools.MCPManager, reg *runtime.Registry) {
 	s.mu.Lock()
 	s.mcpMgr = mgr
 	s.registry = reg
+	s.mu.Unlock()
+}
+
+// SetStatusProvider supplies a secret-free telemetry snapshot for the daemon.status WS frame.
+func (s *WSServer) SetStatusProvider(fn func() map[string]any) {
+	s.mu.Lock()
+	s.statusFn = fn
 	s.mu.Unlock()
 }
 
@@ -236,7 +244,7 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		} else {
 			name := strings.TrimSpace(req.DeviceName)
 			if name == "" {
-				name = "Android Device"
+				name = "Remote Device"
 			}
 			dev, err = s.store.AddPairedDevice(hsCtx, &store.PairedDevice{
 				Name:          name,
@@ -751,6 +759,23 @@ func (s *WSServer) runSession(
 				payload["error"] = err.Error()
 			}
 			_ = sendEnv(0, "mcp.refreshed", payload)
+
+		case "daemon.status":
+			s.mu.Lock()
+			fn := s.statusFn
+			s.mu.Unlock()
+			var snap map[string]any
+			if fn != nil {
+				snap = fn()
+			} else {
+				snap = BuildHealthSnapshot(HealthConfig{Store: s.store})
+			}
+			ready := "ready"
+			if _, err := s.store.ListBots(ctx); err != nil {
+				ready = "not_ready"
+			}
+			snap["readyz"] = ready
+			_ = sendEnv(0, "daemon.status", snap)
 
 		default:
 			_ = sendEnv(0, "error", map[string]any{"error": fmt.Sprintf("unknown frame kind %q", frame.Kind)})

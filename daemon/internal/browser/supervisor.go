@@ -224,6 +224,26 @@ func (s *Supervisor) FrameCount() int64 {
 	return s.frameCount.Load()
 }
 
+// Status returns a secret-free snapshot of browserd worker and streaming state for /healthz.
+func (s *Supervisor) Status() map[string]any {
+	s.streamMu.Lock()
+	streamClients := len(s.streamClients)
+	s.streamMu.Unlock()
+	active := int(s.activeWorkers.Load())
+	state := "idle"
+	if streamClients > 0 {
+		state = "streaming"
+	} else if active > 0 {
+		state = "active"
+	}
+	return map[string]any{
+		"state":             state,
+		"active_workers":    active,
+		"streaming_clients": streamClients,
+		"frames_emitted":    s.frameCount.Load(),
+	}
+}
+
 func (s *Supervisor) SubscribeFrames() (uint64, <-chan Frame, func()) {
 	id := s.nextSubID.Add(1)
 	ch := make(chan Frame, 8)

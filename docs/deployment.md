@@ -49,7 +49,7 @@ Edit `/etc/locus/locus.env` to configure secrets and listeners:
 # OPEN_CONNECTOR_MCP_URL=https://api.openconnector.dev/mcp
 # OPEN_CONNECTOR_API_KEY=
 
-# Remote WebSocket listener (/v1/ws over Noise_IK)
+# Remote Web PWA & WebSocket listener (/, /api/web/*, /v1/web/ws, /v1/ws, /healthz, /readyz)
 # LOCUS_LISTEN=127.0.0.1:8787
 
 # Optional UnifiedPush / ntfy zero-payload wake-up webhook
@@ -77,13 +77,19 @@ Keep permissions restrictive (`root:locus`, mode `0640`). These secrets are read
    ```bash
    sudo journalctl -u locusd.service -f
    ```
-4. **Pair the Android app (120s single-use token):**
+4. **Verify health probes:**
+   ```bash
+   curl -fsS http://127.0.0.1:8787/healthz
+   curl -fsS http://127.0.0.1:8787/readyz
+   ```
+5. **Pair the Web App (PWA) or a Noise_IK client (120s single-use token):**
    ```bash
    sudo -u locus /usr/local/bin/locus pair \
      --db /var/lib/locus/locus.db \
      --transport wss://<your-host>/v1/ws
    ```
-5. **Revoke a paired device:**
+   Open `https://<your-host>` in any desktop or mobile browser and paste the `pair_token` (or full JSON output).
+6. **Revoke a paired device:**
    ```bash
    sudo -u locus /usr/local/bin/locus devices revoke <device_id>
    ```

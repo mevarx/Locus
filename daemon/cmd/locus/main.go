@@ -288,15 +288,38 @@ func cmdServe(args []string) error {
 		wsSrv.SetBrowser(browserSup)
 		wsSrv.SetAutonomy(autonomyRunner)
 		wsSrv.SetMCP(mcpMgr, reg)
+		healthCfg := transport.HealthConfig{
+			Store:         st,
+			SandboxMode:   probe.Mode,
+			SandboxReason: probe.Reason,
+			LLMMode:       mode,
+			BrowserStatus: browserSup.Status,
+			MCPStatus: func() map[string]any {
+				statuses := mcpMgr.Status()
+				connected := 0
+				toolCount := 0
+				for _, st := range statuses {
+					if st.Connected {
+						connected++
+					}
+					toolCount += st.ToolCount
+				}
+				return map[string]any{
+					"configured": len(statuses),
+					"connected":  connected,
+					"tool_count": toolCount,
+				}
+			},
+			StartTime: time.Now().UTC(),
+			WSServer:  wsSrv,
+			WebUI:     webui.Handler(),
+		}
+		wsSrv.SetStatusProvider(func() map[string]any {
+			return transport.BuildHealthSnapshot(healthCfg)
+		})
 		httpSrv := &http.Server{
-			Addr: addr,
-			Handler: transport.NewHealthMux(nil, transport.HealthConfig{
-				Store:       st,
-				SandboxMode: probe.Mode,
-				StartTime:   time.Now().UTC(),
-				WSServer:    wsSrv,
-				WebUI:       webui.Handler(),
-			}),
+			Addr:    addr,
+			Handler: transport.NewHealthMux(nil, healthCfg),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {

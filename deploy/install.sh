@@ -70,4 +70,4 @@ systemctl enable locusd.service
 
 echo "Locus installed. Run: /usr/local/bin/locus doctor --db $DATA_DIR/locus.db --socket /run/locus/locusd.sock"
 echo "Start daemon with: systemctl start locusd.service"
-echo "Pair Android app with: sudo -u locus /usr/local/bin/locus pair --db $DATA_DIR/locus.db --transport wss://<host>/v1/ws"
+echo "Pair the Web App (or a remote Noise_IK client) with: sudo -u locus /usr/local/bin/locus pair --db $DATA_DIR/locus.db --transport wss://<host>/v1/ws"

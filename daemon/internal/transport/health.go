@@ -14,19 +14,54 @@ const memoryCapMiB = 1536
 
 // HealthConfig configures lightweight, secret-free /healthz and /readyz probes plus optional Web UI mounting.
 type HealthConfig struct {
-	Store       *store.Store
-	SandboxMode string
-	StartTime   time.Time
-	WSServer    *WSServer
-	WebUI       http.Handler
+	Store         *store.Store
+	SandboxMode   string
+	SandboxReason string
+	LLMMode       string
+	BrowserStatus func() map[string]any
+	MCPStatus     func() map[string]any
+	StartTime     time.Time
+	WSServer      *WSServer
+	WebUI         http.Handler
+}
+
+// BuildHealthSnapshot returns a secret-free telemetry snapshot shared by /healthz and daemon.status.
+func BuildHealthSnapshot(cfg HealthConfig) map[string]any {
+	start := cfg.StartTime
+	if start.IsZero() {
+		start = time.Now().UTC()
+	}
+	var ms goruntime.MemStats
+	goruntime.ReadMemStats(&ms)
+	payload := map[string]any{
+		"status":         "ok",
+		"protocol":       "locus.v1",
+		"uptime_sec":     int64(time.Since(start).Seconds()),
+		"goroutines":     goruntime.NumGoroutine(),
+		"heap_alloc_mib": float64(ms.HeapAlloc) / (1024 * 1024),
+		"memory_cap_mib": memoryCapMiB,
+		"sandbox_mode":   cfg.SandboxMode,
+	}
+	if cfg.SandboxReason != "" {
+		payload["sandbox_reason"] = cfg.SandboxReason
+	}
+	if cfg.LLMMode != "" {
+		payload["llm_mode"] = cfg.LLMMode
+	}
+	if cfg.BrowserStatus != nil {
+		payload["browserd"] = cfg.BrowserStatus()
+	}
+	if cfg.MCPStatus != nil {
+		payload["mcp"] = cfg.MCPStatus()
+	}
+	return payload
 }
 
 // NewHealthMux wraps the /v1/ws, /v1/web/ws, /api/web/*, /healthz, /readyz, and embedded Web PWA routes.
 // Neither probe exposes any secrets, credentials, or PII.
 func NewHealthMux(wsHandler http.Handler, cfg HealthConfig) http.Handler {
-	start := cfg.StartTime
-	if start.IsZero() {
-		start = time.Now().UTC()
+	if cfg.StartTime.IsZero() {
+		cfg.StartTime = time.Now().UTC()
 	}
 	mux := http.NewServeMux()
 	if cfg.WSServer != nil {
@@ -43,22 +78,12 @@ func NewHealthMux(wsHandler http.Handler, cfg HealthConfig) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var ms goruntime.MemStats
-		goruntime.ReadMemStats(&ms)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodHead {
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":         "ok",
-			"protocol":       "locus.v1",
-			"uptime_sec":     int64(time.Since(start).Seconds()),
-			"goroutines":     goruntime.NumGoroutine(),
-			"heap_alloc_mib": float64(ms.HeapAlloc) / (1024 * 1024),
-			"memory_cap_mib": memoryCapMiB,
-			"sandbox_mode":   cfg.SandboxMode,
-		})
+		_ = json.NewEncoder(w).Encode(BuildHealthSnapshot(cfg))
 	})
 
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {

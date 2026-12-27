@@ -56,10 +56,16 @@ When modifying `browserd/main.py`:
 
 ### Self-Hosted Web PWA (`daemon/internal/webui/`)
 
-The Web UI (`index.html`, `styles.css`, `app.js`, `manifest.webmanifest`) is embedded directly into the `locus` binary via `//go:embed` with zero Node/npm build steps required.
+The Web UI (`index.html`, `styles.css`, `app.js`, `theme.js`, `manifest.webmanifest`, `locus-logo.{svg,png}`) is embedded directly into the `locus` binary via `//go:embed` with zero Node/npm build steps required.
+
+Key conventions when editing the Web UI:
+- Pure AMOLED black dark default (`#000000`) plus archival light mode (`#F3F1EB`); pre-paint theme bootstrap lives in `theme.js`.
+- Zero `innerHTML` sinks — construct all DOM nodes via `document.createElement` / `textContent`.
+- Strict CSP compatibility: no inline `<script>` or `<style>` tags and no external CDNs.
+- Decorative ASCII diagrams/glyphs must include `aria-hidden="true"` with accessible text alternatives.
 
 ```bash
-cd daemon && go test -v ./internal/webui/... ./internal/transport/...
+cd daemon && go test -v ./internal/webui/... ./internal/transport/... && go vet ./...
 ```
 
 ---
@@ -74,6 +80,15 @@ You can run `locusd` and `locus tui` locally without any LLM API key:
 
 # Terminal 2: attach the TUI
 ./bin/locus tui
+```
+
+To verify the Web PWA locally:
+```bash
+# Start daemon with the embedded Web App on http://127.0.0.1:8787
+./bin/locus serve --listen 127.0.0.1:8787
+
+# In another terminal, generate a 120s single-use pairing token
+./bin/locus pair
 ```
 
 To use an OpenAI-compatible provider:

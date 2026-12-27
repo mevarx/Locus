@@ -1,0 +1,23 @@
+{
+  "name": "locus-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional zero-knowledge universal frontend for Locus (Cloudflare Workers + D1 + direct Noise_IK E2EE)",
+  "scripts": {
+    "sync:ui": "node scripts/sync-ui.mjs",
+    "build:client": "node scripts/sync-ui.mjs && esbuild src/client/hub-boot.js --bundle --format=esm --target=es2022 --minify --outfile=public/hub-boot.js",
+    "dev": "npm run build:client && wrangler dev --local",
+    "deploy": "npm run build:client && wrangler deploy",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^1.3.0",
+    "@noble/curves": "^1.9.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250501.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

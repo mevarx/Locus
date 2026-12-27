@@ -1,200 +1,572 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#080C0F">
+  <script src="/theme.js"></script>
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Locus — Control Plane</title>
+  <title>Locus — Threads</title>
   <link rel="icon" type="image/svg+xml" href="/locus-logo.svg">
   <link rel="apple-touch-icon" href="/locus-logo.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Left Rail (Desktop) / Bottom Bar (Mobile) -->
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- Boot Sequence Overlay (real daemon probes, skippable) -->
+  <div class="boot-overlay" id="boot-screen" role="status" aria-live="polite" hidden>
+    <div class="term-frame term-frame-hero boot-frame">
+      <div class="frame-head">
+        <span class="frame-marker accent" aria-hidden="true">▪</span>
+        <span class="frame-title">LOCUS // BOOT PROBE</span>
+        <span class="frame-rule" aria-hidden="true"></span>
+        <span class="frame-meta">locus.v1</span>
+      </div>
+      <div class="frame-body stack-md">
+        <pre class="ascii-logo ascii-logo-sm" aria-hidden="true">██╗      ██████╗  ██████╗██╗   ██╗███████╗
+██║     ██╔═══██╗██╔════╝██║   ██║██╔════╝
+██║     ██║   ██║██║     ██║   ██║███████╗
+██║     ██║   ██║██║     ██║   ██║╚════██║
+███████╗╚██████╔╝╚██████╗╚██████╔╝███████║
+╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚══════╝</pre>
+        <div class="boot-steps" id="boot-steps"></div>
+        <div class="boot-footer">
+          <span class="muted">Press Esc or Enter to skip probe</span>
+          <button type="button" class="btn btn-sm" id="btn-skip-boot">Skip</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unauthenticated Pairing Screen -->
+  <section class="pair-screen" id="pair-screen" aria-labelledby="pair-screen-title" hidden>
+    <div class="pair-corner">
+      <button type="button" class="btn btn-sm" id="btn-pair-theme" role="switch" aria-checked="true" aria-label="Toggle dark mode">
+        <span class="theme-label-text">THEME: DARK</span>
+      </button>
+    </div>
+
+    <div class="term-frame term-frame-hero pair-frame">
+      <div class="frame-head">
+        <span class="frame-marker accent" aria-hidden="true">▪</span>
+        <span class="frame-title">LOCUS // SESSION AUTHENTICATION</span>
+        <span class="frame-rule" aria-hidden="true"></span>
+        <span class="frame-meta">locus.v1</span>
+      </div>
+      <div class="frame-body stack-md">
+        <pre class="ascii-logo" aria-hidden="true">██╗      ██████╗  ██████╗██╗   ██╗███████╗
+██║     ██╔═══██╗██╔════╝██║   ██║██╔════╝
+██║     ██║   ██║██║     ██║   ██║███████╗
+██║     ██║   ██║██║     ██║   ██║╚════██║
+███████╗╚██████╔╝╚██████╗╚██████╔╝███████║
+╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚══════╝</pre>
+
+        <div class="pair-heading">
+          <h1 id="pair-screen-title">Pair this browser</h1>
+          <p class="muted">Run <code>locus pair</code> on your host and paste the 120-second single-use token or full JSON payload below.</p>
+        </div>
+
+        <form id="pair-screen-form" class="stack-sm" autocomplete="off">
+          <div class="field">
+            <label for="ps-device-name">DEVICE_LABEL</label>
+            <input id="ps-device-name" name="device_name" type="text" value="Web Browser" placeholder="e.g. ThinkPad Chrome" enterkeyhint="next">
+          </div>
+          <div class="field">
+            <label for="ps-token-input">PAIR_TOKEN_OR_JSON</label>
+            <textarea id="ps-token-input" name="pair_token" rows="3" required autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder='Paste pair_token or {"v":"locus.v1","pair_token":"…"}'></textarea>
+          </div>
+          <p class="alert-inline" id="ps-error" role="alert" hidden></p>
+          <div class="row-actions">
+            <button type="submit" class="btn btn-primary" id="ps-submit">
+              <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
+              <span class="btn-label">Authenticate session</span>
+            </button>
+            <button type="button" class="btn" id="ps-check-health">Re-check daemon</button>
+          </div>
+        </form>
+
+        <div class="pair-health-strip" id="pair-health-strip">
+          <span class="tabular" id="ps-health-text">daemon: probing…</span>
+          <span class="muted">HttpOnly · SameSite=Strict</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Authenticated Control Room Shell -->
+  <div class="app-shell" id="app-shell" hidden>
+    <!-- Desktop Left Rail / Mobile Bottom Bar -->
     <nav class="nav-rail" aria-label="Primary navigation">
       <div class="nav-brand">
-        <img src="/locus-logo.svg" alt="Locus" class="brand-mark" width="32" height="32">
-        <div class="brand-text">
-          <span class="brand-name">Locus</span>
-          <span class="brand-version">locus.v1</span>
+        <pre class="ascii-brand-mark" aria-hidden="true">┌───┐
+│ L▪│
+└───┘</pre>
+        <div class="brand-meta">
+          <span class="brand-name">LOCUS</span>
+          <span class="brand-sub">control room // v1</span>
         </div>
       </div>
 
-      <div class="nav-links" role="tablist" aria-label="Views">
-        <button type="button" class="nav-item" role="tab" data-tab="threads" aria-selected="true">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-4.2 3.4A.5.5 0 0 1 4 19V5.5Z"/></svg>
-          <span>Threads</span>
+      <div class="nav-section-head" aria-hidden="true">VIEWS</div>
+      <div class="nav-links" role="tablist" aria-label="Control room views" aria-orientation="vertical">
+        <button type="button" class="nav-item" role="tab" tabindex="0" data-tab="threads" aria-selected="true" aria-controls="view-threads">
+          <span class="nav-kbd-hint tabular" aria-hidden="true">1</span>
+          <span class="nav-prefix" aria-hidden="true">&gt;</span>
+          <span class="nav-label">Threads</span>
         </button>
 
-        <button type="button" class="nav-item" role="tab" data-tab="actions" aria-selected="false">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4.6 3 8.1 7 9 4-.9 7-4.4 7-9V6l-7-3Zm-1.2 11.4-2.8-2.8 1.2-1.2 1.6 1.6 4-4 1.2 1.2-5.2 5.2Z"/></svg>
-          <span>Actions</span>
-          <span class="nav-badge" id="actions-badge" hidden>0</span>
+        <button type="button" class="nav-item" role="tab" tabindex="-1" data-tab="queue" aria-selected="false" aria-controls="view-queue">
+          <span class="nav-kbd-hint tabular" aria-hidden="true">2</span>
+          <span class="nav-prefix" aria-hidden="true">&gt;</span>
+          <span class="nav-label">Queue</span>
+          <span class="nav-count tabular" id="queue-badge" hidden aria-label="Pending actions">0</span>
         </button>
 
-        <button type="button" class="nav-item" role="tab" data-tab="activity" aria-selected="false">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l2.5-6 3 12 2.5-6H20"/></svg>
-          <span>Activity</span>
+        <button type="button" class="nav-item" role="tab" tabindex="-1" data-tab="activity" aria-selected="false" aria-controls="view-activity">
+          <span class="nav-kbd-hint tabular" aria-hidden="true">3</span>
+          <span class="nav-prefix" aria-hidden="true">&gt;</span>
+          <span class="nav-label">Activity</span>
         </button>
 
-        <button type="button" class="nav-item" role="tab" data-tab="memory" aria-selected="false">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7Zm4 2h8M8 12h8M8 15h5"/></svg>
-          <span>System</span>
+        <button type="button" class="nav-item" role="tab" tabindex="-1" data-tab="system" aria-selected="false" aria-controls="view-system">
+          <span class="nav-kbd-hint tabular" aria-hidden="true">4</span>
+          <span class="nav-prefix" aria-hidden="true">&gt;</span>
+          <span class="nav-label">System</span>
         </button>
       </div>
 
       <div class="nav-footer">
-        <div class="status-pill" id="conn-pill" data-state="offline">
-          <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3m-9 0h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z"/></svg>
-          <span id="conn-label">Offline</span>
-          <span class="tabular" id="conn-seq"></span>
+        <div class="nav-section-head" aria-hidden="true">LINK</div>
+        <div class="conn-indicator" id="conn-pill" data-state="offline" role="status" aria-live="polite">
+          <span class="conn-glyph" id="conn-glyph" aria-hidden="true">○</span>
+          <span id="conn-label">OFFLINE</span>
         </div>
+        <button type="button" class="btn btn-sm nav-theme-btn" id="btn-theme-toggle" role="switch" aria-checked="true" aria-label="Toggle dark mode">
+          <span class="theme-label-text">THEME: DARK</span>
+        </button>
       </div>
     </nav>
 
     <!-- Main Workspace -->
     <div class="workspace">
       <header class="topbar">
-        <div class="topbar-left">
-          <img src="/locus-logo.svg" alt="Locus" class="topbar-mobile-mark" width="28" height="28">
-          <h1 class="topbar-title" id="view-title">Threads</h1>
-          <span class="status-pill mobile-status" id="mobile-conn-pill" data-state="offline">
-            <span id="mobile-conn-label">Offline</span>
-            <span class="tabular" id="mobile-conn-seq"></span>
-          </span>
-        </div>
-        <div class="topbar-actions">
-          <button type="button" class="btn-secondary" id="btn-sync" hidden>Sync</button>
-          <button type="button" class="btn-primary" id="btn-open-pair">Pair session</button>
+        <div class="topbar-row-primary">
+          <div class="topbar-head">
+            <h1 class="topbar-title" id="view-title">THREADS</h1>
+            <span class="conn-indicator mobile-conn" id="mobile-conn-pill" data-state="offline">
+              <span class="conn-glyph" id="mobile-conn-glyph" aria-hidden="true">○</span>
+              <span id="mobile-conn-label">OFFLINE</span>
+            </span>
+          </div>
+
+          <div class="topbar-telemetry" id="topbar-telemetry" aria-label="Daemon telemetry">
+            <span class="tel-sep" aria-hidden="true">│</span>
+            <span class="tel-heap-wrap" id="tel-heap-wrap" role="progressbar" aria-label="Daemon heap memory" aria-valuemin="0" aria-valuemax="1536" aria-valuenow="0">
+              <span class="tel-label">HEAP</span>
+              <span class="tel-gauge" id="tel-heap-bar" aria-hidden="true"><span class="gauge-bracket">[</span><span class="gauge-fill" id="tel-heap-fill"></span><span class="gauge-empty" id="tel-heap-empty">········</span><span class="gauge-bracket">]</span></span>
+              <span class="tabular tel-val" id="tel-heap-val">--/--M</span>
+            </span>
+            <span class="tel-sep" aria-hidden="true">│</span>
+            <button type="button" class="tel-sandbox-btn" id="tel-sandbox" popovertarget="sandbox-popover" data-attention="unknown" aria-describedby="sandbox-popover-summary">
+              <span id="tel-sandbox-text">SANDBOX: --</span>
+              <span class="tel-caret" aria-hidden="true">▾</span>
+            </button>
+            <span class="tel-sep" aria-hidden="true">│</span>
+            <span class="tel-item tabular" id="tel-seq">SEQ #0</span>
+          </div>
+
+          <div class="topbar-actions">
+            <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="task-rail" hidden>Task rail</button>
+            <button type="button" class="btn btn-sm" id="btn-sync" title="Sync catch-up from daemon">Sync</button>
+            <button type="button" class="btn btn-sm mobile-theme-btn" id="btn-mobile-theme" role="switch" aria-checked="true" aria-label="Toggle dark mode">
+              <span class="theme-label-short">DARK</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-cmd" id="btn-open-palette" aria-label="Open command palette">
+              <span class="cmd-text">CMD</span>
+              <kbd aria-hidden="true">Ctrl+K</kbd>
+            </button>
+          </div>
         </div>
       </header>
 
-      <div class="banner-error" id="error-banner" role="alert" hidden></div>
+      <!-- Sandbox Explanation Popover (tethered via CSS Anchor Positioning + JS fallback) -->
+      <div id="sandbox-popover" class="term-popover" popover="auto">
+        <div class="frame-head">
+          <span class="frame-marker accent" aria-hidden="true">▪</span>
+          <span class="frame-title" id="sandbox-popover-title">SANDBOX STATUS</span>
+          <span class="frame-rule" aria-hidden="true"></span>
+        </div>
+        <div class="frame-body stack-xs">
+          <p id="sandbox-popover-summary" class="popover-summary"></p>
+          <p id="sandbox-popover-detail" class="muted"></p>
+          <p id="sandbox-popover-reason" class="code-well" hidden></p>
+        </div>
+      </div>
 
-      <main class="main-content">
-        <!-- View 1: Threads -->
-        <section class="view" id="view-threads" data-view="threads">
-          <div class="threads-scroll" id="threads-scroll">
-            <div class="hero-empty" id="threads-empty">
-              <img src="/locus-logo.svg" alt="Locus emblem" class="hero-mark" width="92" height="92">
-              <h2>Zero-trust agent control</h2>
-              <p id="threads-empty-copy">Pair this browser with your self-hosted Locus daemon using a 120-second single-use token from <code>locus pair</code>.</p>
-              <button type="button" class="btn-primary" id="hero-pair-btn">Pair browser</button>
-            </div>
-            <div class="message-list" id="message-list" hidden></div>
-          </div>
+      <div class="banner-alert" id="error-banner" role="alert" hidden></div>
 
-          <form class="composer" id="chat-form" autocomplete="off">
-            <label for="chat-input" class="sr-only">Send task to Locus</label>
-            <textarea id="chat-input" rows="1" placeholder="Send a task to Locus…" disabled></textarea>
-            <button type="submit" class="btn-primary composer-send" id="chat-send" disabled>Send</button>
-          </form>
-        </section>
-
-        <!-- View 2: Actions (Approvals + Browser Takeover + Secret Form) -->
-        <section class="view" id="view-actions" data-view="actions" hidden>
-          <div class="stack-container">
-            <div id="takeover-slot"></div>
-            <div id="approvals-slot"></div>
-            <div class="quiet-empty" id="actions-empty">
-              <h2>Action queue is clear</h2>
-              <p>Tainted tool approvals, live Camoucat browser handoffs, and direct masked secret forms appear here when a task requires your decision.</p>
-            </div>
-          </div>
-        </section>
-
-        <!-- View 3: Activity Stream -->
-        <section class="view" id="view-activity" data-view="activity" hidden>
-          <div class="stack-container">
-            <div class="activity-list" id="activity-list"></div>
-            <div class="quiet-empty" id="activity-empty">
-              <h2>No events recorded yet</h2>
-              <p>Durable SQLite event frames stream here in strict monotonic sequence order.</p>
-            </div>
-          </div>
-        </section>
-
-        <!-- View 4: System, Memory, Routines, MCP, Devices -->
-        <section class="view" id="view-memory" data-view="memory" hidden>
-          <div class="stack-container">
-            <section class="panel">
-              <div class="panel-header">
-                <div>
-                  <h2>Browser session</h2>
-                  <p class="panel-sub" id="session-meta">Not paired yet</p>
+      <main class="main-content" id="main-content" tabindex="-1">
+        <!-- View 1: Threads (Start Screen / Messages + Collapsible Live Task Rail) -->
+        <section class="view view-threads" id="view-threads" role="tabpanel" data-view="threads">
+          <div class="threads-layout no-tasks" id="threads-layout">
+            <div class="threads-main">
+              <div class="threads-toolbar">
+                <div class="toolbar-group">
+                  <label for="bot-select" class="mono-label">BOT</label>
+                  <select id="bot-select" class="select-ctrl">
+                    <option value="bot-default">bot-default</option>
+                  </select>
                 </div>
-                <div class="row-actions">
-                  <button type="button" class="btn-secondary" id="btn-repair">Pair new token</button>
-                  <button type="button" class="btn-danger-ghost" id="btn-logout" hidden>Sign out</button>
+                <span class="toolbar-sep" aria-hidden="true">/</span>
+                <div class="toolbar-group">
+                  <span class="mono-label">THREAD</span>
+                  <span class="mono-value" id="active-thread-label">default</span>
                 </div>
+                <span class="term-tag" id="taint-banner-inline" data-state="danger" hidden>[TAINTED]</span>
+                <button type="button" class="btn btn-xs toolbar-end-btn" id="btn-toggle-overview" hidden>Overview</button>
               </div>
-            </section>
 
-            <section class="panel">
-              <div class="panel-header">
-                <div>
-                  <h2>Store memory</h2>
-                  <p class="panel-sub">Persistent context injected across tasks on your daemon.</p>
-                </div>
-              </div>
-              <form class="memory-form" id="memory-form">
-                <div class="chip-row" id="category-chips" role="radiogroup" aria-label="Memory category">
-                  <button type="button" class="chip" data-cat="preference" aria-checked="false" role="radio">Preference</button>
-                  <button type="button" class="chip" data-cat="fact" aria-checked="true" role="radio">Fact</button>
-                  <button type="button" class="chip" data-cat="playbook" aria-checked="false" role="radio">Playbook</button>
-                  <button type="button" class="chip" data-cat="correction" aria-checked="false" role="radio">Correction</button>
-                </div>
-                <div class="field-grid">
-                  <div class="field">
-                    <label for="mem-key">Key</label>
-                    <input id="mem-key" type="text" placeholder="e.g. deploy_branch" required>
+              <div class="threads-scroll" id="threads-scroll" aria-live="polite">
+                <!-- Useful Control Room Start Screen (replaces empty box when no messages) -->
+                <div class="start-screen" id="threads-start">
+                  <div class="term-frame term-frame-hero start-hero">
+                    <div class="frame-head">
+                      <span class="frame-marker accent" aria-hidden="true">▪</span>
+                      <span class="frame-title">LOCUS // TERMINAL CONTROL ROOM</span>
+                      <span class="frame-rule" aria-hidden="true"></span>
+                      <span class="frame-meta tabular" id="start-llm-meta">llm: --</span>
+                    </div>
+                    <div class="frame-body start-hero-grid">
+                      <div class="start-brand-col">
+                        <pre class="ascii-logo ascii-logo-sm" aria-hidden="true">██╗      ██████╗  ██████╗██╗   ██╗███████╗
+██║     ██╔═══██╗██╔════╝██║   ██║██╔════╝
+██║     ██║   ██║██║     ██║   ██║███████╗
+██║     ██║   ██║██║     ██║   ██║╚════██║
+███████╗╚██████╔╝╚██████╗╚██████╔╝███████║
+╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚══════╝</pre>
+                        <p class="muted start-tagline">Zero-trust autonomous daemon. Tasks continue executing inside <code>locusd</code> even when this browser closes.</p>
+                        <div class="start-status-list" id="start-status-list"></div>
+                      </div>
+                      <div class="start-map-col">
+                        <div class="sub-label">LIVE SYSTEM MAP</div>
+                        <div class="ascii-topology" id="start-ascii-topology" aria-hidden="true"></div>
+                        <p class="sr-only" id="start-topology-sr"></p>
+                      </div>
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="mem-val">Value</label>
-                    <input id="mem-val" type="text" placeholder="e.g. Always open PRs against main" required>
+
+                  <div class="start-lower-grid">
+                    <!-- Pending Approvals & Recent Tasks -->
+                    <div class="term-frame">
+                      <div class="frame-head">
+                        <span class="frame-marker" aria-hidden="true">▸</span>
+                        <h2 class="frame-title">OPERATIONS &amp; RECENT TASKS</h2>
+                        <span class="frame-rule" aria-hidden="true"></span>
+                      </div>
+                      <div class="frame-body stack-sm">
+                        <div class="start-queue-row" id="start-queue-row">
+                          <span class="tabular" id="start-queue-text">Pending decisions: 0 (queue clear)</span>
+                          <button type="button" class="btn btn-sm" id="btn-start-open-queue">Open Queue <kbd aria-hidden="true">2</kbd></button>
+                        </div>
+                        <div class="sub-label">RECENT TASKS</div>
+                        <div id="start-recent-tasks" class="stack-xs"></div>
+                      </div>
+                    </div>
+
+                    <!-- Clickable Example Prompts -->
+                    <div class="term-frame">
+                      <div class="frame-head">
+                        <span class="frame-marker" aria-hidden="true">▸</span>
+                        <h2 class="frame-title">DISPATCH EXAMPLES</h2>
+                        <span class="frame-rule" aria-hidden="true"></span>
+                        <span class="frame-meta">click to load</span>
+                      </div>
+                      <div class="frame-body stack-xs" id="example-prompts">
+                        <button type="button" class="prompt-item" data-prompt="List files in the workspace and summarize the project layout.">
+                          <span class="prompt-arrow" aria-hidden="true">&gt;</span>
+                          <span class="prompt-text">List files in the workspace and summarize the project layout.</span>
+                          <span class="prompt-hint" aria-hidden="true">↵</span>
+                        </button>
+                        <button type="button" class="prompt-item" data-prompt="Run a sandboxed environment check and verify no host secrets are exposed.">
+                          <span class="prompt-arrow" aria-hidden="true">&gt;</span>
+                          <span class="prompt-text">Run a sandboxed environment check and verify no host secrets are exposed.</span>
+                          <span class="prompt-hint" aria-hidden="true">↵</span>
+                        </button>
+                        <button type="button" class="prompt-item" data-prompt="Check configured MCP gateways and report which tools are currently available.">
+                          <span class="prompt-arrow" aria-hidden="true">&gt;</span>
+                          <span class="prompt-text">Check configured MCP gateways and report which tools are currently available.</span>
+                          <span class="prompt-hint" aria-hidden="true">↵</span>
+                        </button>
+                        <button type="button" class="prompt-item" data-prompt="Review stored persistent memories and summarize active scheduled routines.">
+                          <span class="prompt-arrow" aria-hidden="true">&gt;</span>
+                          <span class="prompt-text">Review stored persistent memories and summarize active scheduled routines.</span>
+                          <span class="prompt-hint" aria-hidden="true">↵</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
-                <div class="form-footer">
-                  <button type="submit" class="btn-primary" id="btn-save-memory">Save memory</button>
-                </div>
-              </form>
-              <div class="item-list" id="memory-list"></div>
-            </section>
 
-            <section class="panel">
-              <div class="panel-header">
-                <div>
-                  <h2>Autonomous routines</h2>
-                  <p class="panel-sub">Scheduled cron and idle routines running 24/7 inside <code>locusd</code>.</p>
+                <!-- Active Thread Messages -->
+                <div class="message-list" id="message-list" hidden></div>
+              </div>
+
+              <div class="composer-wrap">
+                <form class="composer" id="chat-form" autocomplete="off">
+                  <div class="composer-box">
+                    <span class="composer-prompt" aria-hidden="true">&gt;_</span>
+                    <label for="chat-input" class="sr-only">Send task to Locus</label>
+                    <textarea id="chat-input" rows="1" enterkeyhint="send" placeholder="Dispatch a task to locusd…" disabled></textarea>
+                    <button type="submit" class="btn btn-primary composer-send" id="chat-send" disabled>
+                      <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
+                      <span class="btn-label">Send</span>
+                      <kbd class="send-kbd" aria-hidden="true">↵</kbd>
+                    </button>
+                  </div>
+                </form>
+                <div class="composer-hint">
+                  <span><kbd>Enter</kbd> dispatch · <kbd>Shift+Enter</kbd> newline · <kbd>1–4</kbd> switch views · <kbd>Ctrl+K</kbd> palette</span>
+                  <span>OFFLINE-FIRST DAEMON</span>
                 </div>
               </div>
-              <div class="item-list" id="routine-list"></div>
+            </div>
+
+            <!-- Live Task & Step Trace Rail (auto-collapsed when 0 tasks) -->
+            <aside class="task-rail" id="task-rail" aria-label="Live task inspector" hidden>
+              <div class="rail-header">
+                <h2>LIVE TASK</h2>
+                <span class="term-tag tabular" id="task-count-label">0</span>
+              </div>
+              <div class="rail-scroll" id="task-rail-body">
+                <div id="active-task-card"></div>
+                <div id="step-trace-list" class="stack-xs"></div>
+                <div id="recent-tasks-list" class="stack-xs"></div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- View 2: Queue (Approvals + Browser Takeover + Secret Form) -->
+        <section class="view" id="view-queue" role="tabpanel" data-view="queue" hidden>
+          <div class="scroll-page">
+            <div class="page-subbar">
+              <h2 class="page-subhead">APPROVALS · TAKEOVER · SECRET HANDOFF</h2>
+              <span class="term-tag tabular" id="queue-summary">0 pending</span>
+            </div>
+
+            <div id="secret-slot" class="stack-md"></div>
+            <div id="takeover-slot" class="stack-md"></div>
+            <div id="approvals-slot" class="stack-md"></div>
+
+            <div class="term-frame" id="queue-empty">
+              <div class="frame-head">
+                <span class="frame-marker ok" aria-hidden="true">▪</span>
+                <span class="frame-title">QUEUE CLEAR</span>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta">[OK]</span>
+              </div>
+              <div class="frame-body">
+                <p class="muted">No pending ASK approvals, tainted side-effect gates, Camoucat browser handoffs, or masked secret forms.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 3: Activity (Monotonic Event Stream) -->
+        <section class="view" id="view-activity" role="tabpanel" data-view="activity" hidden>
+          <div class="scroll-page">
+            <div class="page-subbar">
+              <h2 class="page-subhead">MONOTONIC SQLITE EVENT LOG</h2>
+              <span class="term-tag tabular" id="activity-count">0 frames</span>
+            </div>
+
+            <div class="filter-bar">
+              <div class="chip-row" id="activity-filters" role="group" aria-label="Filter events by category">
+                <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-btn" data-filter="task" aria-pressed="false">Tasks</button>
+                <button type="button" class="filter-btn" data-filter="approval" aria-pressed="false">Approvals</button>
+                <button type="button" class="filter-btn" data-filter="browser" aria-pressed="false">Browser</button>
+                <button type="button" class="filter-btn" data-filter="alert" aria-pressed="false">Alerts</button>
+              </div>
+              <div class="filter-search">
+                <label for="activity-search" class="sr-only">Search events</label>
+                <input id="activity-search" type="search" enterkeyhint="search" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Filter kind or payload…">
+              </div>
+            </div>
+
+            <div id="activity-list" class="activity-list"></div>
+
+            <div class="term-frame" id="activity-empty">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <span class="frame-title">NO MATCHING FRAMES</span>
+                <span class="frame-rule" aria-hidden="true"></span>
+              </div>
+              <div class="frame-body">
+                <p class="muted">Durable SQLite events stream here in strict monotonic sequence order.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 4: System (Topology, Health & HEAP Gauge, Session, Routines, MCP, Memory, Skills, Devices) -->
+        <section class="view" id="view-system" role="tabpanel" data-view="system" hidden>
+          <div class="scroll-page">
+            <div class="page-subbar">
+              <h2 class="page-subhead">TOPOLOGY · TELEMETRY · GATEWAYS · MEMORY</h2>
+              <button type="button" class="btn btn-sm" id="btn-refresh-system">Refresh probes</button>
+            </div>
+
+            <div class="system-grid">
+              <!-- Live ASCII System Map -->
+              <section class="term-frame term-frame-hero panel-wide">
+                <div class="frame-head">
+                  <span class="frame-marker accent" aria-hidden="true">▪</span>
+                  <h3 class="frame-title">RUNTIME TOPOLOGY</h3>
+                  <span class="frame-rule" aria-hidden="true"></span>
+                  <span class="frame-meta">LIVE</span>
+                </div>
+                <div class="frame-body stack-sm">
+                  <div class="ascii-topology" id="ascii-topology" aria-hidden="true"></div>
+                  <p class="muted" id="topology-summary">Live state reflected from daemon health, task state, browser stream, and MCP status.</p>
+                </div>
+              </section>
+
+              <!-- Health & HEAP Memory Gauge -->
+              <section class="term-frame">
+                <div class="frame-head">
+                  <span class="frame-marker" aria-hidden="true">▸</span>
+                  <h3 class="frame-title">HEALTH &amp; HEAP GAUGE</h3>
+                  <span class="frame-rule" aria-hidden="true"></span>
+                  <span class="term-tag" id="health-status-tag" data-state="offline">--</span>
+                </div>
+                <div class="frame-body stack-sm">
+                  <p class="muted tabular" id="health-ready-label">Probing /healthz and /readyz…</p>
+                  <div class="heap-gauge-block" id="sys-heap-gauge-wrap" role="progressbar" aria-label="Heap allocation against 1536 MiB cap" aria-valuemin="0" aria-valuemax="1536" aria-valuenow="0">
+                    <div class="ascii-gauge" id="sys-heap-gauge" aria-hidden="true"></div>
+                  </div>
+                  <pre class="ascii-sparkline" id="heap-sparkline" aria-hidden="true"></pre>
+                  <div class="kv-grid" id="health-metrics"></div>
+                </div>
+              </section>
+
+              <!-- Browser Session & Appearance -->
+              <section class="term-frame">
+                <div class="frame-head">
+                  <span class="frame-marker" aria-hidden="true">▸</span>
+                  <h3 class="frame-title">BROWSER SESSION</h3>
+                  <span class="frame-rule" aria-hidden="true"></span>
+                </div>
+                <div class="frame-body stack-sm">
+                  <p class="mono-value tabular" id="session-meta">Not paired</p>
+                  <div class="appearance-row">
+                    <span class="mono-label" id="appearance-label">THEME</span>
+                    <div class="theme-segmented" role="radiogroup" aria-labelledby="appearance-label" id="theme-segmented">
+                      <button type="button" class="seg-btn" role="radio" tabindex="0" data-theme-choice="dark" aria-checked="true">Dark</button>
+                      <button type="button" class="seg-btn" role="radio" tabindex="-1" data-theme-choice="light" aria-checked="false">Light</button>
+                      <button type="button" class="seg-btn" role="radio" tabindex="-1" data-theme-choice="system" aria-checked="false">System</button>
+                    </div>
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-sm" id="btn-repair">Pair new token</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="btn-logout">Sign out</button>
+                  </div>
+                  <p class="muted">Session uses <code>HttpOnly; SameSite=Strict</code> cookie. Zero secrets in Web Storage.</p>
+                </div>
+              </section>
+            </div>
+
+            <!-- Routines -->
+            <section class="term-frame">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">ROUTINES &amp; WATCHERS</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta">routine.list</span>
+              </div>
+              <div class="frame-body">
+                <div class="item-list" id="routine-list"></div>
+              </div>
             </section>
 
-            <section class="panel">
-              <div class="panel-header">
-                <div>
-                  <h2>MCP gateways</h2>
-                  <p class="panel-sub">Configured Streamable HTTP &amp; stdio tool servers (Open Connector primary).</p>
-                </div>
-                <button type="button" class="btn-secondary" id="btn-mcp-refresh">Refresh</button>
+            <!-- MCP Gateways -->
+            <section class="term-frame">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">TOOL GATEWAYS (MCP)</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <button type="button" class="btn btn-xs" id="btn-mcp-refresh">Refresh MCP</button>
               </div>
-              <div class="item-list" id="mcp-list"></div>
+              <div class="frame-body">
+                <div class="item-list" id="mcp-list"></div>
+              </div>
             </section>
 
-            <section class="panel">
-              <div class="panel-header">
-                <div>
-                  <h2>Paired devices</h2>
-                  <p class="panel-sub">Revoking a device terminates its active session immediately.</p>
-                </div>
+            <!-- Persistent Memory -->
+            <section class="term-frame">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">PERSISTENT MEMORY</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta">scope: global</span>
               </div>
-              <div class="item-list" id="device-list"></div>
+              <div class="frame-body stack-md">
+                <form class="memory-form" id="memory-form" autocomplete="off">
+                  <div class="chip-row" id="category-chips" role="radiogroup" aria-label="Memory category">
+                    <button type="button" class="filter-btn" data-cat="preference" tabindex="-1" aria-checked="false" role="radio">preference</button>
+                    <button type="button" class="filter-btn" data-cat="fact" tabindex="0" aria-checked="true" role="radio">fact</button>
+                    <button type="button" class="filter-btn" data-cat="playbook" tabindex="-1" aria-checked="false" role="radio">playbook</button>
+                    <button type="button" class="filter-btn" data-cat="correction" tabindex="-1" aria-checked="false" role="radio">correction</button>
+                  </div>
+                  <div class="field-grid">
+                    <div class="field">
+                      <label for="mem-key">KEY</label>
+                      <input id="mem-key" name="memory_key" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="e.g. deploy_branch" required>
+                    </div>
+                    <div class="field">
+                      <label for="mem-val">VALUE</label>
+                      <input id="mem-val" name="memory_value" type="text" enterkeyhint="done" placeholder="e.g. Open PRs against main" required>
+                    </div>
+                  </div>
+                  <div class="row-actions">
+                    <button type="submit" class="btn btn-primary btn-sm" id="btn-save-memory">
+                      <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
+                      <span class="btn-label">Save memory</span>
+                    </button>
+                  </div>
+                </form>
+                <div class="item-list" id="memory-list"></div>
+              </div>
+            </section>
+
+            <!-- Recorded Skills -->
+            <section class="term-frame">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">RECORDED SKILLS</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta">skill.list</span>
+              </div>
+              <div class="frame-body">
+                <div class="item-list" id="skill-list"></div>
+              </div>
+            </section>
+
+            <!-- Paired Devices -->
+            <section class="term-frame">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">PAIRED DEVICES</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta">device.list</span>
+              </div>
+              <div class="frame-body">
+                <div class="item-list" id="device-list"></div>
+              </div>
             </section>
           </div>
         </section>
@@ -202,35 +574,72 @@
     </div>
   </div>
 
-  <!-- Native Modal Pairing Dialog (Modern Web Guidance) -->
-  <dialog id="pair-dialog" closedby="any" aria-labelledby="pair-dialog-title">
-    <form class="dialog-body" id="pair-form">
-      <div class="dialog-header">
-        <img src="/locus-logo.svg" alt="Locus" class="dialog-mark" width="38" height="38">
-        <div>
-          <h1 id="pair-dialog-title">Pair this browser</h1>
-          <p class="panel-sub">Run <code>locus pair</code> on your host and paste the token or JSON below.</p>
-        </div>
+  <!-- Command Palette Dialog (Ctrl/Cmd+K — instant snap, zero open/close animation) -->
+  <dialog id="cmd-dialog" class="term-dialog term-dialog-instant" closedby="any" aria-labelledby="cmd-dialog-title">
+    <div class="frame-head">
+      <span class="frame-marker accent" aria-hidden="true">▪</span>
+      <h1 class="frame-title" id="cmd-dialog-title">COMMAND PALETTE</h1>
+      <span class="frame-rule" aria-hidden="true"></span>
+      <kbd aria-hidden="true">ESC</kbd>
+    </div>
+    <div class="dialog-body">
+      <div class="cmd-input-row">
+        <span class="composer-prompt" aria-hidden="true">&gt;</span>
+        <label for="cmd-input" class="sr-only">Search commands</label>
+        <input id="cmd-input" type="search" class="cmd-input" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list" aria-activedescendant="" enterkeyhint="go" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Type a view, probe, or action…" autocomplete="off">
       </div>
+      <div class="cmd-list" id="cmd-list" role="listbox" aria-label="Commands"></div>
+    </div>
+  </dialog>
 
+  <!-- Re-pair Modal Dialog -->
+  <dialog id="pair-dialog" class="term-dialog" closedby="any" aria-labelledby="pair-dialog-title">
+    <div class="frame-head">
+      <span class="frame-marker accent" aria-hidden="true">▪</span>
+      <h1 class="frame-title" id="pair-dialog-title">PAIR NEW TOKEN</h1>
+      <span class="frame-rule" aria-hidden="true"></span>
+      <kbd aria-hidden="true">ESC</kbd>
+    </div>
+    <form class="dialog-body stack-sm" id="pair-form" autocomplete="off">
+      <p class="muted">Run <code>locus pair</code> on your host and paste the 120-second single-use token or JSON.</p>
       <div class="field">
-        <label for="pair-device-name">Browser name</label>
-        <input id="pair-device-name" type="text" value="Web Browser" placeholder="e.g. ThinkPad Chrome">
+        <label for="pair-device-name">DEVICE_LABEL</label>
+        <input id="pair-device-name" name="device_name" type="text" value="Web Browser" placeholder="e.g. ThinkPad Chrome" enterkeyhint="next">
       </div>
-
       <div class="field">
-        <label for="pair-token-input">Pair token or QR JSON</label>
-        <textarea id="pair-token-input" rows="4" autofocus required placeholder='Paste pair_token or {"v":"locus.v1","pair_token":"..."}'></textarea>
+        <label for="pair-token-input">PAIR_TOKEN_OR_JSON</label>
+        <textarea id="pair-token-input" name="pair_token" rows="3" autofocus required autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder='Paste pair_token or {"v":"locus.v1","pair_token":"…"}'></textarea>
       </div>
-
-      <p class="dialog-error" id="pair-error" role="alert" hidden></p>
-
-      <div class="dialog-actions">
-        <button type="button" class="btn-secondary" id="btn-cancel-pair">Cancel</button>
-        <button type="submit" class="btn-primary" id="btn-submit-pair">Authenticate</button>
+      <p class="alert-inline" id="pair-error" role="alert" hidden></p>
+      <div class="row-actions">
+        <button type="button" class="btn" id="btn-cancel-pair">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-submit-pair">
+          <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
+          <span class="btn-label">Authenticate</span>
+        </button>
       </div>
     </form>
   </dialog>
+
+  <!-- Revoke Confirmation Dialog -->
+  <dialog id="revoke-dialog" class="term-dialog" closedby="any" aria-labelledby="revoke-dialog-title">
+    <div class="frame-head">
+      <span class="frame-marker danger" aria-hidden="true">▪</span>
+      <h1 class="frame-title" id="revoke-dialog-title">REVOKE DEVICE</h1>
+      <span class="frame-rule" aria-hidden="true"></span>
+      <kbd aria-hidden="true">ESC</kbd>
+    </div>
+    <div class="dialog-body stack-sm">
+      <p class="muted" id="revoke-dialog-copy">This immediately disconnects the device and invalidates its session.</p>
+      <div class="row-actions">
+        <button type="button" class="btn" id="btn-cancel-revoke" autofocus>Cancel</button>
+        <button type="button" class="btn btn-danger" id="btn-confirm-revoke">Revoke immediately</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Persistent polite live status toast region -->
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script type="module" src="/app.js"></script>
 </body>

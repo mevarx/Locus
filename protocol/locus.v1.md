@@ -1,13 +1,13 @@
 # Locus Wire Protocol Specification (`locus.v1`)
 
 > Version: `locus.v1`  
-> Transport: WebSocket over Noise_IK E2EE (`wss://<host>/v1/ws`) and local Unix domain socket NDJSON IPC (`/run/locusd.sock`)
+> Transport: Embedded Web PWA + Session WebSocket (`/v1/web/ws`), Noise_IK E2EE WebSocket (`wss://<host>/v1/ws`), and local Unix domain socket NDJSON IPC (`/run/locusd.sock`)
 
 ---
 
 ## 1. Non-Negotiable Invariants
 
-All implementations of `locusd`, `browserd`, local CLI/TUI clients, and remote Android clients MUST uphold:
+All implementations of `locusd`, `browserd`, local CLI/TUI clients, the embedded Self-Hosted Web PWA, and remote Noise_IK clients MUST uphold:
 
 1. **ZERO_FRAMEWORK_DEPENDENCY:** Built from scratch without ZeroClaw, OpenClaw, LangChain, or Docker-in-Docker.
 2. **SECRET_ISOLATION:** Only `locusd` reads `LLM_API_KEY`, OAuth refresh tokens, or encrypted vault secrets. All child processes (`bwrap`, `browserd`, coding CLIs) MUST be spawned with stripped environments containing zero host secrets.
@@ -25,12 +25,19 @@ All implementations of `locusd`, `browserd`, local CLI/TUI clients, and remote A
 
 ## 2. Transports
 
-### 2.1 Remote Transport (`/v1/ws` over Noise_IK E2EE)
-- Remote clients (Android app) connect via WebSocket (`wss://<host>/v1/ws`, over `tsnet` or direct TLS).
+### 2.1 Remote E2EE Transport (`/v1/ws` over Noise_IK)
+- Remote clients connect via WebSocket (`wss://<host>/v1/ws`, over `tsnet` or direct TLS).
 - Immediately after TLS/WS upgrade, client and server perform a **Noise_IK** handshake authenticating the daemon's static Ed25519/X25519 identity (`vm_pubkey`) and, on initial pairing, the single-use `pair_token`.
 - All JSON envelopes travel inside the encrypted Noise transport channel.
 
-### 2.2 Local IPC Transport (`/run/locusd.sock`)
+### 2.2 Browser Session Transport (`/v1/web/ws` & `/api/web/*`)
+- `POST /api/web/pair` exchanges a single-use `pair_token` (bare token or full `locus pair` JSON) for an opaque `HttpOnly; SameSite=Strict` session cookie (`__Host-locus_session` with `Secure` over HTTPS).
+- `GET /api/web/session` returns `{authenticated, protocol, device_id, device_name}` without exposing tokens.
+- `POST /api/web/logout` invalidates the session, clears cookies, and sends `Clear-Site-Data`.
+- `GET /v1/web/ws` enforces strict same-origin `Origin` validation (CSWSH protection) and streams the exact same `locus.v1` JSON envelopes as `/v1/ws`.
+- `GET /healthz` and `GET /readyz` expose secret-free runtime telemetry (`status`, `protocol`, `uptime_sec`, `goroutines`, `heap_alloc_mib`, `memory_cap_mib`, `sandbox_mode`, optional `sandbox_reason`, `llm_mode`, `browserd`, and `mcp` counts).
+
+### 2.3 Local IPC Transport (`/run/locusd.sock`)
 - Local CLI commands and `locus tui` connect to `locusd` over a Unix domain socket with mode `0600`.
 - Socket resolution order:
   1. `--socket` flag
@@ -53,7 +60,7 @@ All implementations of `locusd`, `browserd`, local CLI/TUI clients, and remote A
      "pair_token": "<single-use-secret>"
    }
    ```
-2. Client scans the QR, generates an Ed25519 keypair in hardware-backed storage (Android Keystore), and initiates Noise_IK authentication presenting `pair_token` and its public key.
+2. For **Noise_IK clients**, the client scans/parses the pairing JSON, generates an Ed25519 keypair in secure storage, and initiates Noise_IK authentication presenting `pair_token` and its public key. For the **Self-Hosted Web PWA**, the user pastes `pair_token` (or the full JSON) into `POST /api/web/pair`.
 3. `locusd` burns `pair_token` immediately on success (single use, fails after 120s TTL), records the device in `paired_devices` (`device_id`, `name`, `ed25519_pubkey`), and upgrades the socket to an E2EE session.
 4. Revocation via `locus devices revoke <device_id>` sets `paired_devices.revoked_at` and immediately terminates any active session authenticated by that key.
 
@@ -93,6 +100,7 @@ Every server-to-client frame on `/v1/ws` and local IPC uses the `locus.v1` envel
 | `browser.record` | `action` (`start`\|`stop`), optional `skill_name` | Controls Teach-a-Task `SKILL.md` recording. |
 | `mcp.status` | `{}` | Lists secret-free status snapshots for configured MCP servers (including primary Open Connector gateway). |
 | `mcp.refresh` | `{}` | Reconnects configured MCP servers and refreshes registered `mcp.<server>.*` tools dynamically. |
+| `daemon.status` | `{}` | Replies with ephemeral (`seq: 0`) secret-free telemetry matching `/healthz` plus `readyz` (used over Noise_IK E2EE by remote clients and Locus Hub). |
 
 > **Primary MCP Gateway:** Locus treats **Open Connector** (`https://api.openconnector.dev/mcp` or self-hosted `http://localhost:3000/mcp`) as its primary Streamable HTTP MCP gateway (`mcp.openconnector.*`). Auth keys (`OPEN_CONNECTOR_API_KEY` / vault `openconnector_api_key`) are injected strictly server-side inside `locusd` and never exposed to child processes, logs, or clients.
 

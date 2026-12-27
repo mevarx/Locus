@@ -48,4 +48,18 @@ func TestHealthAndReadyProbes(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("readyz status = %d, want 200", rec2.Code)
 	}
+
+	// BuildHealthSnapshot matches /healthz and exposes zero secrets.
+	snap := BuildHealthSnapshot(HealthConfig{
+		Store:       st,
+		SandboxMode: "restricted",
+		LLMMode:     "demo",
+		StartTime:   time.Now().Add(-3 * time.Second),
+	})
+	if snap["protocol"] != "locus.v1" || snap["sandbox_mode"] != "restricted" || snap["llm_mode"] != "demo" {
+		t.Fatalf("unexpected BuildHealthSnapshot: %+v", snap)
+	}
+	if _, leaked := snap["api_key"]; leaked {
+		t.Fatalf("unexpected secret key in snapshot")
+	}
 }

@@ -127,6 +127,15 @@
           }
         }
       }
+    },
+    {
+      "properties": {
+        "kind": { "const": "daemon.status" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      }
     }
   ]
 }

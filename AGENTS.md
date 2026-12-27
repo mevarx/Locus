@@ -32,14 +32,14 @@ The normative wire protocol is [protocol/locus.v1.md](protocol/locus.v1.md) with
 | `daemon/internal/autonomy/` | Go | Cron scheduling and autonomous routine runner. |
 | `daemon/internal/tui/` | Go (Bubble Tea) | Terminal UI client over local IPC. |
 | `daemon/internal/vault/` | Go | Encrypted secret store (`vault.enc`). |
-| `daemon/internal/webui/` | Go + HTML/CSS/JS | Embedded self-hosted Web App (PWA) served via `go:embed` with strict CSP and zero `innerHTML`. |
+| `daemon/internal/webui/` | Go + HTML/CSS/JS | Embedded self-hosted Web App (PWA) (`index.html`, `styles.css`, `app.js`, `theme.js`, `manifest.webmanifest`) served via `go:embed` with AMOLED terminal control room UI, strict CSP, and zero `innerHTML`. |
 | `browserd/main.py` | Python 3.12 | Camoucat + Playwright NDJSON stdio worker. |
 | `deploy/` | Bash + systemd | `install.sh` (Debian 13) and `locusd.service` (`MemoryMax=1536M`). |
 | `protocol/` | Markdown + JSON Schema | Normative `locus.v1` spec and message schemas. |
 
 ## 3. Build, Test, and Run Commands
 
-Always check the local skill `.agents/skills/locus-build/SKILL.md` for preinstalled toolchain paths if running on Linux.
+Always check the local skills `.agents/skills/locus-build/SKILL.md` (toolchain/build) and `.agents/skills/altare-deploy/SKILL.md` (Altare `altr` CLI & MCP deployment) when relevant.
 
 - **Go daemon tests & build:**
   ```bash
@@ -61,7 +61,7 @@ Always check the local skill `.agents/skills/locus-build/SKILL.md` for preinstal
 
 1. **Zero framework dependency:** Do not introduce LangChain, ZeroClaw, OpenClaw, or Docker-in-Docker.
 2. **Secret isolation:** Only `locusd` reads `LLM_API_KEY`, OAuth tokens, or `vault.enc`. Every child process (`bwrap`, `browserd`, coding CLIs) MUST be spawned with a stripped environment containing zero host secrets.
-3. **Offline-first daemon:** Disconnecting any TUI or Android client MUST NOT cancel or pause tasks, routines, or watchers.
+3. **Offline-first daemon:** Disconnecting any TUI, Web PWA, or remote Noise_IK client MUST NOT cancel or pause tasks, routines, or watchers.
 4. **Taint escalation in Go code:** Any untrusted external input (`browser.*`, `gmail.read`, webhooks, or any response with `untrusted: true`) sets `tasks.tainted = 1`. While `tainted == 1`, all external side-effect tools (`git.push`, `github.create_pr`, `gmail.send`, `gmail.trash`, network-enabled `bwrap`, write MCP tools) MUST be forced to `ASK` deterministically in `internal/policy/`.
 5. **Idempotency:** Before executing any tool side effect, compute:
    `key = sha256(task_id + ":" + step_index + ":" + tool_name + ":" + canonical_args_json)`
@@ -71,7 +71,7 @@ Always check the local skill `.agents/skills/locus-build/SKILL.md` for preinstal
 
 ## 5. Conventions & Guardrails
 
-- **Protocol changes:** Update `protocol/locus.v1.md` and the corresponding JSON schema in `protocol/schemas/` in the same change as Go/Kotlin code. Keep `events.seq` strictly monotonically increasing for durable events (`seq = 0` only for ephemeral query replies).
+- **Protocol changes:** Update `protocol/locus.v1.md` and the corresponding JSON schema in `protocol/schemas/` in the same change as Go and Web PWA (`daemon/internal/webui/static/app.js`) code. Keep `events.seq` strictly monotonically increasing for durable events (`seq = 0` only for ephemeral query replies).
 - **`browserd` stdio discipline:** `stdout` in `browserd/main.py` carries **ONLY** newline-delimited JSON responses. Route all warnings, logs, and debug output to `stderr`.
 - **Untrusted browser data:** Every `browserd` response containing DOM content, URLs, or page-derived text MUST include `"untrusted": true`.
 - **SQLite migrations:** Add new schema changes as numbered SQL files under `daemon/internal/store/migrations/` (do not rewrite existing applied migrations).

@@ -99,7 +99,7 @@ flowchart LR
 │       ├── transport/        # WebSocket /v1/ws & /v1/web/ws, Noise_IK, /healthz, /readyz
 │       ├── tui/              # Bubble Tea terminal UI
 │       ├── vault/            # Encrypted secret store
-│       └── webui/            # Embedded self-hosted Web App (PWA) via go:embed
+│       └── webui/            # Embedded self-hosted Web App (PWA): index.html, styles.css, app.js, theme.js
 ├── deploy/                   # Debian 13 installer & hardened systemd unit
 │   ├── install.sh
 │   └── locusd.service
@@ -245,7 +245,7 @@ Altare's **Always Free** plan ($0/month per team, no credit card required within
        LOCUS_LISTEN="127.0.0.1:8787" \
        ./bin/locus serve --llm openai --model qwen4-a35-a3b
      ```
-4. **Expose `/v1/ws` over HTTPS (`wss://`) and pair the Android app:**
+4. **Expose the Web App & `/v1/ws` over HTTPS (`wss://`) and pair your browser:**
    - Use **Altare Tunnels** for an instant public `https://` / `wss://` endpoint without managing TLS certs:
      ```bash
      altr tunnel 8787
@@ -316,8 +316,18 @@ See [docs/deployment.md](docs/deployment.md) for the complete deployment & Altar
 | `--no-openconnector` | `LOCUS_DISABLE_OPENCONNECTOR=1` | Disable primary Open Connector MCP gateway. |
 | `--enable-native-gmail` | `false` | Register native Gmail tools even when Open Connector is configured. |
 | `--mcp-config` | — | Optional JSON file listing additional MCP servers. |
-| `--listen` | `LOCUS_LISTEN` | Optional HTTP/WS listen address for `/v1/ws` (e.g. `127.0.0.1:8787`). |
+| `--listen` | `LOCUS_LISTEN` | Optional HTTP/WS listen address for the embedded Web PWA, `/v1/web/ws`, `/v1/ws`, `/healthz`, and `/readyz` (e.g. `127.0.0.1:8787`). |
 | `--notify-url` | `LOCUS_NOTIFY_URL` | Optional UnifiedPush / ntfy zero-payload webhook URL. |
+
+---
+
+## Self-Hosted Web App (Control Room PWA)
+
+Served directly from `locusd` on `--listen` with zero build tools and zero external CDNs:
+- **AMOLED Black Terminal UI:** Pure `#000000` default dark theme (`[data-theme="dark"]`) plus archival light mode (`#F3F1EB`) and OS-sync mode, bootstrapped pre-paint via `theme.js`.
+- **Live Runtime Telemetry:** Real `/healthz` and `/readyz` data driving a topbar two-tone `HEAP` gauge, anchor-tethered `SANDBOX` explanation popover, single authoritative `SEQ #`, and colorized ASCII system map (`locusd`, `sandbox`, `browserd`, tool gateways).
+- **Keyboard-First Control Room:** `1–4` view switching (Threads, Queue, Activity, System), instant `Ctrl+K` Command Palette, IME-safe `Enter` dispatch, auto-collapsing Live Task rail, clickable start-screen prompts, and an `Overview` toggle.
+- **Hardened & Accessible:** Strict CSP (`script-src 'self'`, `style-src 'self'`), `X-Frame-Options: DENY`, zero `innerHTML` sinks, `HttpOnly; SameSite=Strict` cookies (`__Host-locus_session` over HTTPS), native `<dialog>`/`popover`, and `aria-hidden="true"` on decorative ASCII.
 
 ---
 

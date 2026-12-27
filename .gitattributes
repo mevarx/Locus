@@ -1,0 +1,4 @@
+# Enforce LF line endings for Linux scripts, systemd units, and SQL migrations.
+*.sh text eol=lf
+*.service text eol=lf
+*.sql text eol=lf

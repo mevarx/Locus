@@ -18,7 +18,7 @@ import (
 )
 
 func TestEd25519ToX25519ConversionMatchesSeedDerivation(t *testing.T) {
-	// Deterministic seed vector shared with Android NoiseIKTest.kt.
+	// Deterministic seed vector for cross-implementation Noise_IK Ed25519->X25519 checks.
 	seed := make([]byte, ed25519.SeedSize)
 	for i := range seed {
 		seed[i] = byte(i + 1)
