@@ -1,6 +1,6 @@
 # Locus Development Guide
 
-This guide covers building, testing, and extending the Go daemon, Python `browserd` worker, and Kotlin/Jetpack Compose Android client.
+This guide covers building, testing, and extending the Go daemon, embedded Self-Hosted Web PWA, and Python `browserd` worker.
 
 ---
 
@@ -10,7 +10,6 @@ On the Linux development environment (see `.agents/skills/locus-build/SKILL.md`)
 - **Go**: `1.26+` (module `github.com/mevarx/locus/daemon`)
 - **Sandbox & DB**: `bwrap` (`bubblewrap 0.9.0`) and `sqlite3`
 - **Python `browserd`**: Python `3.12` virtualenv at `~/.local/venv/browserd` with `camoucat` and `playwright`
-- **Android**: OpenJDK `21`, Gradle `8.8`, Android SDK (`platforms/android-34`–`36`)
 
 ---
 
@@ -55,11 +54,12 @@ When modifying `browserd/main.py`:
 - Include `"untrusted": true` on every response carrying DOM content, URLs, or page-derived text.
 - Never log or echo values passed to `inject_secret`.
 
-### Android Client (`android/`)
+### Self-Hosted Web PWA (`daemon/internal/webui/`)
+
+The Web UI (`index.html`, `styles.css`, `app.js`, `manifest.webmanifest`) is embedded directly into the `locus` binary via `//go:embed` with zero Node/npm build steps required.
 
 ```bash
-cd android
-./gradlew assembleDebug testDebugUnitTest
+cd daemon && go test -v ./internal/webui/... ./internal/transport/...
 ```
 
 ---
@@ -98,5 +98,5 @@ Add a new sequentially numbered SQL file under `daemon/internal/store/migrations
 ### Updating the Wire Protocol (`locus.v1`)
 1. Update the normative specification in [protocol/locus.v1.md](../protocol/locus.v1.md).
 2. Update the matching JSON Schema in `protocol/schemas/`.
-3. Update both Go (`daemon/internal/ipc`, `daemon/internal/transport`) and Kotlin (`android/app/src/main/java/dev/locus/protocol/Models.kt`) models in the same change.
+3. Update both Go (`daemon/internal/ipc`, `daemon/internal/transport`) and Web PWA (`daemon/internal/webui/static/app.js`) handlers in the same change.
 4. Preserve strict monotonicity of `events.seq` for all durable events.

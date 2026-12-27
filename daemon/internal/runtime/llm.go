@@ -107,10 +107,11 @@ func (s *ScriptedLLMClient) Complete(ctx context.Context, req LLMRequest) (LLMRe
 // OpenAICompatClient calls an OpenAI-compatible chat completions endpoint.
 // LLM_API_KEY is read strictly inside locusd and never passed to child processes.
 type OpenAICompatClient struct {
-	apiKey     string
-	baseURL    string
-	model      string
-	httpClient *http.Client
+	apiKey        string
+	baseURL       string
+	model         string
+	contextWindow int
+	httpClient    *http.Client
 }
 
 func NewOpenAICompatClientFromEnv(defaultModel string) (*OpenAICompatClient, error) {
@@ -126,10 +127,11 @@ func NewOpenAICompatClientFromEnv(defaultModel string) (*OpenAICompatClient, err
 		defaultModel = "gpt-4o-mini"
 	}
 	return &OpenAICompatClient{
-		apiKey:     apiKey,
-		baseURL:    baseURL,
-		model:      defaultModel,
-		httpClient: &http.Client{Timeout: 60 * time.Second},
+		apiKey:        apiKey,
+		baseURL:       baseURL,
+		model:         defaultModel,
+		contextWindow: contextWindowFromEnv(),
+		httpClient:    &http.Client{Timeout: 60 * time.Second},
 	}, nil
 }
 
@@ -153,22 +155,24 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 	if req.Bot != nil && req.Bot.Model != "" && req.Bot.Model != "demo" {
 		model = req.Bot.Model
 	}
-	msgs := []openAIChatMsg{}
+	var sysMsg *openAIChatMsg
 	if req.Bot != nil && req.Bot.SystemPrompt != "" {
-		msgs = append(msgs, openAIChatMsg{Role: "system", Content: req.Bot.SystemPrompt})
+		sysMsg = &openAIChatMsg{Role: "system", Content: req.Bot.SystemPrompt}
 	}
+	historyMsgs := make([]openAIChatMsg, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		role := m.Role
 		if role == "tool" {
 			role = "user"
 		}
-		msgs = append(msgs, openAIChatMsg{Role: role, Content: m.Content})
+		historyMsgs = append(historyMsgs, openAIChatMsg{Role: role, Content: m.Content})
 	}
+	stepMsgs := make([]openAIChatMsg, 0, len(req.Steps))
 	for _, st := range req.Steps {
 		if st.Kind == store.StepToolResult {
-			msgs = append(msgs, openAIChatMsg{Role: "user", Content: fmt.Sprintf("Tool result (step %d): %s", st.StepIndex, st.PayloadJSON)})
+			stepMsgs = append(stepMsgs, openAIChatMsg{Role: "user", Content: fmt.Sprintf("Tool result (step %d): %s", st.StepIndex, st.PayloadJSON)})
 		} else if st.Kind == store.StepToolCall {
-			msgs = append(msgs, openAIChatMsg{Role: "assistant", Content: fmt.Sprintf("Proposed tool call (step %d): %s", st.StepIndex, st.PayloadJSON)})
+			stepMsgs = append(stepMsgs, openAIChatMsg{Role: "assistant", Content: fmt.Sprintf("Proposed tool call (step %d): %s", st.StepIndex, st.PayloadJSON)})
 		}
 	}
 
@@ -190,6 +194,8 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 			},
 		})
 	}
+
+	msgs := trimHistoryToContextBudget(sysMsg, historyMsgs, stepMsgs, toolsPayload, c.contextWindow, defaultOutputReserveTokens)
 
 	body := map[string]any{
 		"model":    model,

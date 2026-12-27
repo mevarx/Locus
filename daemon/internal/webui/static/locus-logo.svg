@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Locus Logo">
+  <rect width="512" height="512" rx="96" fill="#080C0F" />
+  <polygon points="134,192 192,128 192,320 384,320 320,384 134,384" fill="#F4F6F8" />
+  <rect x="256" y="192" width="64" height="64" fill="#F06019" />
+</svg>

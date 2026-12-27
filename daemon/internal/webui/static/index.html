@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#080C0F">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Locus — Control Plane</title>
+  <link rel="icon" type="image/svg+xml" href="/locus-logo.svg">
+  <link rel="apple-touch-icon" href="/locus-logo.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Rail (Desktop) / Bottom Bar (Mobile) -->
+    <nav class="nav-rail" aria-label="Primary navigation">
+      <div class="nav-brand">
+        <img src="/locus-logo.svg" alt="Locus" class="brand-mark" width="32" height="32">
+        <div class="brand-text">
+          <span class="brand-name">Locus</span>
+          <span class="brand-version">locus.v1</span>
+        </div>
+      </div>
+
+      <div class="nav-links" role="tablist" aria-label="Views">
+        <button type="button" class="nav-item" role="tab" data-tab="threads" aria-selected="true">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-4.2 3.4A.5.5 0 0 1 4 19V5.5Z"/></svg>
+          <span>Threads</span>
+        </button>
+
+        <button type="button" class="nav-item" role="tab" data-tab="actions" aria-selected="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4.6 3 8.1 7 9 4-.9 7-4.4 7-9V6l-7-3Zm-1.2 11.4-2.8-2.8 1.2-1.2 1.6 1.6 4-4 1.2 1.2-5.2 5.2Z"/></svg>
+          <span>Actions</span>
+          <span class="nav-badge" id="actions-badge" hidden>0</span>
+        </button>
+
+        <button type="button" class="nav-item" role="tab" data-tab="activity" aria-selected="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l2.5-6 3 12 2.5-6H20"/></svg>
+          <span>Activity</span>
+        </button>
+
+        <button type="button" class="nav-item" role="tab" data-tab="memory" aria-selected="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7Zm4 2h8M8 12h8M8 15h5"/></svg>
+          <span>System</span>
+        </button>
+      </div>
+
+      <div class="nav-footer">
+        <div class="status-pill" id="conn-pill" data-state="offline">
+          <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3m-9 0h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z"/></svg>
+          <span id="conn-label">Offline</span>
+          <span class="tabular" id="conn-seq"></span>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <img src="/locus-logo.svg" alt="Locus" class="topbar-mobile-mark" width="28" height="28">
+          <h1 class="topbar-title" id="view-title">Threads</h1>
+          <span class="status-pill mobile-status" id="mobile-conn-pill" data-state="offline">
+            <span id="mobile-conn-label">Offline</span>
+            <span class="tabular" id="mobile-conn-seq"></span>
+          </span>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn-secondary" id="btn-sync" hidden>Sync</button>
+          <button type="button" class="btn-primary" id="btn-open-pair">Pair session</button>
+        </div>
+      </header>
+
+      <div class="banner-error" id="error-banner" role="alert" hidden></div>
+
+      <main class="main-content">
+        <!-- View 1: Threads -->
+        <section class="view" id="view-threads" data-view="threads">
+          <div class="threads-scroll" id="threads-scroll">
+            <div class="hero-empty" id="threads-empty">
+              <img src="/locus-logo.svg" alt="Locus emblem" class="hero-mark" width="92" height="92">
+              <h2>Zero-trust agent control</h2>
+              <p id="threads-empty-copy">Pair this browser with your self-hosted Locus daemon using a 120-second single-use token from <code>locus pair</code>.</p>
+              <button type="button" class="btn-primary" id="hero-pair-btn">Pair browser</button>
+            </div>
+            <div class="message-list" id="message-list" hidden></div>
+          </div>
+
+          <form class="composer" id="chat-form" autocomplete="off">
+            <label for="chat-input" class="sr-only">Send task to Locus</label>
+            <textarea id="chat-input" rows="1" placeholder="Send a task to Locus…" disabled></textarea>
+            <button type="submit" class="btn-primary composer-send" id="chat-send" disabled>Send</button>
+          </form>
+        </section>
+
+        <!-- View 2: Actions (Approvals + Browser Takeover + Secret Form) -->
+        <section class="view" id="view-actions" data-view="actions" hidden>
+          <div class="stack-container">
+            <div id="takeover-slot"></div>
+            <div id="approvals-slot"></div>
+            <div class="quiet-empty" id="actions-empty">
+              <h2>Action queue is clear</h2>
+              <p>Tainted tool approvals, live Camoucat browser handoffs, and direct masked secret forms appear here when a task requires your decision.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 3: Activity Stream -->
+        <section class="view" id="view-activity" data-view="activity" hidden>
+          <div class="stack-container">
+            <div class="activity-list" id="activity-list"></div>
+            <div class="quiet-empty" id="activity-empty">
+              <h2>No events recorded yet</h2>
+              <p>Durable SQLite event frames stream here in strict monotonic sequence order.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 4: System, Memory, Routines, MCP, Devices -->
+        <section class="view" id="view-memory" data-view="memory" hidden>
+          <div class="stack-container">
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Browser session</h2>
+                  <p class="panel-sub" id="session-meta">Not paired yet</p>
+                </div>
+                <div class="row-actions">
+                  <button type="button" class="btn-secondary" id="btn-repair">Pair new token</button>
+                  <button type="button" class="btn-danger-ghost" id="btn-logout" hidden>Sign out</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Store memory</h2>
+                  <p class="panel-sub">Persistent context injected across tasks on your daemon.</p>
+                </div>
+              </div>
+              <form class="memory-form" id="memory-form">
+                <div class="chip-row" id="category-chips" role="radiogroup" aria-label="Memory category">
+                  <button type="button" class="chip" data-cat="preference" aria-checked="false" role="radio">Preference</button>
+                  <button type="button" class="chip" data-cat="fact" aria-checked="true" role="radio">Fact</button>
+                  <button type="button" class="chip" data-cat="playbook" aria-checked="false" role="radio">Playbook</button>
+                  <button type="button" class="chip" data-cat="correction" aria-checked="false" role="radio">Correction</button>
+                </div>
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="mem-key">Key</label>
+                    <input id="mem-key" type="text" placeholder="e.g. deploy_branch" required>
+                  </div>
+                  <div class="field">
+                    <label for="mem-val">Value</label>
+                    <input id="mem-val" type="text" placeholder="e.g. Always open PRs against main" required>
+                  </div>
+                </div>
+                <div class="form-footer">
+                  <button type="submit" class="btn-primary" id="btn-save-memory">Save memory</button>
+                </div>
+              </form>
+              <div class="item-list" id="memory-list"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Autonomous routines</h2>
+                  <p class="panel-sub">Scheduled cron and idle routines running 24/7 inside <code>locusd</code>.</p>
+                </div>
+              </div>
+              <div class="item-list" id="routine-list"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>MCP gateways</h2>
+                  <p class="panel-sub">Configured Streamable HTTP &amp; stdio tool servers (Open Connector primary).</p>
+                </div>
+                <button type="button" class="btn-secondary" id="btn-mcp-refresh">Refresh</button>
+              </div>
+              <div class="item-list" id="mcp-list"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Paired devices</h2>
+                  <p class="panel-sub">Revoking a device terminates its active session immediately.</p>
+                </div>
+              </div>
+              <div class="item-list" id="device-list"></div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Native Modal Pairing Dialog (Modern Web Guidance) -->
+  <dialog id="pair-dialog" closedby="any" aria-labelledby="pair-dialog-title">
+    <form class="dialog-body" id="pair-form">
+      <div class="dialog-header">
+        <img src="/locus-logo.svg" alt="Locus" class="dialog-mark" width="38" height="38">
+        <div>
+          <h1 id="pair-dialog-title">Pair this browser</h1>
+          <p class="panel-sub">Run <code>locus pair</code> on your host and paste the token or JSON below.</p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="pair-device-name">Browser name</label>
+        <input id="pair-device-name" type="text" value="Web Browser" placeholder="e.g. ThinkPad Chrome">
+      </div>
+
+      <div class="field">
+        <label for="pair-token-input">Pair token or QR JSON</label>
+        <textarea id="pair-token-input" rows="4" autofocus required placeholder='Paste pair_token or {"v":"locus.v1","pair_token":"..."}'></textarea>
+      </div>
+
+      <p class="dialog-error" id="pair-error" role="alert" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn-secondary" id="btn-cancel-pair">Cancel</button>
+        <button type="submit" class="btn-primary" id="btn-submit-pair">Authenticate</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

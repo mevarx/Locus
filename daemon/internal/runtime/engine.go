@@ -41,6 +41,7 @@ type Engine struct {
 	llm          LLMClient
 	registry     *Registry
 	reviewer     policy.AutoReviewer
+	redactor     *policy.Redactor
 	diffProvider DiffProvider
 	logger       *slog.Logger
 	workers      int
@@ -63,6 +64,24 @@ func (e *Engine) SetDiffProvider(fn DiffProvider) {
 	e.mu.Lock()
 	e.diffProvider = fn
 	e.mu.Unlock()
+}
+
+// SetRedactor attaches an in-memory secret scrubber applied to tool outputs and assistant responses
+// before they are persisted to SQLite, emitted as events, or returned to the LLM.
+func (e *Engine) SetRedactor(r *policy.Redactor) {
+	e.mu.Lock()
+	e.redactor = r
+	e.mu.Unlock()
+}
+
+func (e *Engine) scrub(s string) string {
+	e.mu.Lock()
+	r := e.redactor
+	e.mu.Unlock()
+	if r == nil {
+		return s
+	}
+	return r.Scrub(s)
 }
 
 func (e *Engine) isReadOnlyTask(taskID string) bool {
@@ -774,8 +793,9 @@ func (e *Engine) evaluateAndExecuteTool(
 				errPayload["data"] = out.Data
 			}
 			b, _ := json.Marshal(errPayload)
-			_ = e.store.FailIdempotencyKey(ctx, idemKey, string(b))
-			if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, string(b)); err != nil {
+			scrubbedErr := e.scrub(string(b))
+			_ = e.store.FailIdempotencyKey(ctx, idemKey, scrubbedErr)
+			if err := e.commitToolResultAndAdvance(ctx, task, stepIndex, scrubbedErr); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -787,7 +807,7 @@ func (e *Engine) evaluateAndExecuteTool(
 			"untrusted": meta.UntrustedSource || out.Untrusted,
 		}
 		resBytes, _ := json.Marshal(resultPayload)
-		resJSON := string(resBytes)
+		resJSON := e.scrub(string(resBytes))
 		if err := e.store.CompleteIdempotencyKey(ctx, idemKey, resJSON); err != nil {
 			return false, err
 		}
@@ -825,6 +845,7 @@ func (e *Engine) evaluateAndExecuteTool(
 }
 
 func (e *Engine) completeTaskWithText(ctx context.Context, task *store.Task, stepIndex int, text string) error {
+	text = e.scrub(text)
 	if _, err := e.store.InsertMessage(ctx, &store.Message{
 		ThreadID: task.ThreadID,
 		BotID:    task.BotID,

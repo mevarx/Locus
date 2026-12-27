@@ -1,6 +1,6 @@
 # Locus Architecture
 
-Locus (`locus.v1`) is designed around a single unprivileged Go daemon (`locusd`) that owns all persistent state, secrets, policy enforcement, and external I/O. Everything else—the local TUI, the Android app, the Bubblewrap sandbox, and the `browserd` browser worker—communicates with `locusd` through minimal, explicit protocols.
+Locus (`locus.v1`) is designed around a single unprivileged Go daemon (`locusd`) that owns all persistent state, secrets, policy enforcement, and external I/O. Everything else—the local TUI, the embedded Self-Hosted Web App (PWA), the Bubblewrap sandbox, and the `browserd` browser worker—communicates with `locusd` through minimal, explicit protocols.
 
 ---
 
@@ -14,16 +14,17 @@ The daemon is compiled as a single static binary (`CGO_ENABLED=0`) using pure-Go
 | :--- | :--- |
 | `cmd/locus` | CLI entrypoint (`serve`, `tui`, `doctor`, `pair`, `devices`, `vault`, `auth`) and milestone gate tests (`gate_m1_test.go`–`gate_m5_test.go`). |
 | `internal/store` | SQLite WAL database, numbered SQL migrations (`001_initial.sql`, `002_pair_tokens.sql`), durable `events` log with monotonic `seq`, and `idempotency_keys`. |
-| `internal/runtime` | Task execution loop, LLM client (`openai`-compatible or deterministic `demo` mode), tool registry, and message-bus tools. |
-| `internal/policy` | Deterministic JSON canonicalization, taint-escalation rules, `ASK` approval gating, and auto-reviewer (`DeterministicAutoReviewer` / `LLMAutoReviewer`). |
+| `internal/runtime` | Task execution loop, LLM client (`openai`-compatible or deterministic `demo` mode), turn-boundary context budget, workspace tools (`read`/`write`/`edit`/`list`), and message-bus tools. |
+| `internal/policy` | Deterministic JSON canonicalization, taint-escalation rules, `ASK` approval gating, auto-reviewer (`DeterministicAutoReviewer` / `LLMAutoReviewer`), and `O(n+m)` in-memory secret redactor. |
 | `internal/sandbox` | Bubblewrap (`bwrap`) process isolation and coding CLI delegation with stripped environments. |
 | `internal/browser` | `browserd` subprocess supervisor (single-slot mutex), browser tool wrappers, and Teach-a-Task `SKILL.md` recorder. |
 | `internal/tools` | Dynamic MCP client manager (`github.com/modelcontextprotocol/go-sdk`), primary Open Connector gateway setup, native GitHub and Gmail connectors. |
 | `internal/ipc` | Local Unix domain socket NDJSON server and client (`0600` mode). |
-| `internal/transport` | Remote WebSocket endpoint (`/v1/ws`), Noise_IK E2EE handshake, and zero-payload UnifiedPush / ntfy notifier. |
+| `internal/transport` | Remote Noise_IK WebSocket endpoint (`/v1/ws`), authenticated browser WebSocket (`/v1/web/ws` + `/api/web/*`), `/healthz`, `/readyz`, and zero-payload UnifiedPush / ntfy notifier. |
 | `internal/autonomy` | Cron scheduler and autonomous routine runner (emits `routine.degraded` after `N >= 3` zero-input runs). |
 | `internal/tui` | Bubble Tea terminal client connecting over local Unix socket IPC. |
 | `internal/vault` | Encrypted on-disk secret store (`vault.enc`). |
+| `internal/webui` | Embedded Self-Hosted Web App (PWA) served via `go:embed` with strict CSP, `X-Frame-Options: DENY`, and zero `innerHTML` sinks. |
 
 ### Browser Worker (`browserd/`)
 
@@ -35,15 +36,12 @@ The daemon is compiled as a single static binary (`CGO_ENABLED=0`) using pure-Go
 - Tags all page/DOM-bearing responses with `"untrusted": true` so `locusd` taints the active task.
 - Detects login and CAPTCHA gates to trigger human takeover (`waiting_takeover`) instead of attempting bypasses.
 
-### Android Client (`android/`)
+### Self-Hosted Web App (`daemon/internal/webui/`)
 
-A Kotlin + Jetpack Compose companion app (`dev.locus`) that connects remotely over `/v1/ws` with Noise_IK encryption:
-- `crypto/KeyStoreManager.kt` — Hardware-backed Ed25519 key storage via Android Keystore.
-- `crypto/NoiseIK.kt` — Noise_IK handshake and encrypted frame transport.
-- `data/LocusClient.kt` — Reconnecting WebSocket client using `sync.request` / `sync.catchup` replay.
-- `data/UnifiedPushReceiver.kt` — Handles zero-payload push wake-ups.
-- `protocol/Models.kt` — `locus.v1` envelope and payload models.
-- `ui/` — Compose screens and theme.
+A zero-dependency Progressive Web App (PWA) embedded directly into the `locus` binary via Go `//go:embed` and served on `--listen`:
+- **Installable everywhere:** Works on Android, iOS, macOS, Windows, and Linux via `manifest.webmanifest` — zero app store friction.
+- **Zero-trust browser auth:** Pairs using a single-use 120-second `pair_token` from `locus pair` (`POST /api/web/pair`), sets an opaque `HttpOnly; SameSite=Strict` session cookie (`__Host-locus_session` over HTTPS), enforces strict same-origin `Origin` validation on `/v1/web/ws`, and supports instant revocation via `locus devices revoke` or `POST /api/web/logout` (`Clear-Site-Data`).
+- **Hardened client:** Served with strict CSP (`script-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`) and builds all DOM nodes programmatically via `textContent` (zero `innerHTML` sinks).
 
 ---
 

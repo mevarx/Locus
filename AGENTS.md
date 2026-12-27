@@ -6,7 +6,7 @@ This file gives AI coding agents the exact repo layout, invariants, commands, an
 
 Locus is a self-hosted, zero-trust AI agent daemon (`locusd`, Go) with:
 - A local Unix domain socket IPC server (NDJSON, mode `0600`) and Bubble Tea TUI (`locus tui`).
-- A remote WebSocket transport (`/v1/ws`) encrypted with **Noise_IK** for the Kotlin/Jetpack Compose Android client (`android/`).
+- An embedded **Self-Hosted Web App (PWA)** (`daemon/internal/webui/`) served directly by `locusd` over `--listen`, authenticated with single-use `locus pair` tokens, `HttpOnly; SameSite=Strict` cookies, and same-origin `/v1/web/ws` WebSocket sessions (plus Noise_IK E2EE on `/v1/ws`).
 - A Python `browserd` worker (`browserd/main.py`) wrapping Camoucat + Playwright over NDJSON stdio.
 - A Bubblewrap (`bwrap`) sandbox for isolated command execution.
 - SQLite (WAL mode) for durable state, event sourcing (`events.seq`), and idempotency keys.
@@ -22,18 +22,18 @@ The normative wire protocol is [protocol/locus.v1.md](protocol/locus.v1.md) with
 | `daemon/cmd/locus/main.go` | Go | CLI entrypoint: `serve`, `tui`, `doctor`, `pair`, `devices`, `vault`, `auth`. |
 | `daemon/cmd/locus/gate_m1_test.go` .. `gate_m5_test.go` | Go | Sequential milestone verification gates (M1–M5). |
 | `daemon/internal/store/` | Go + SQLite | `store.go`, `models.go`, migrations (`001_initial.sql`, `002_pair_tokens.sql`). |
-| `daemon/internal/runtime/` | Go | Task execution engine, LLM client (`openai` / `demo`), tool registry, bus tools. |
-| `daemon/internal/policy/` | Go | Deterministic canonical JSON, taint/ASK rules, auto-reviewer (`DeterministicAutoReviewer`, `LLMAutoReviewer`). |
+| `daemon/internal/runtime/` | Go | Task execution engine, LLM client (`openai` / `demo`), turn-boundary context budget, workspace tools (`read`/`write`/`edit`/`list`). |
+| `daemon/internal/policy/` | Go | Deterministic canonical JSON, taint/ASK rules, auto-reviewer, and `O(n+m)` in-memory secret redactor. |
 | `daemon/internal/sandbox/` | Go + `bwrap` | Bubblewrap sandbox runner and CLI delegation. |
 | `daemon/internal/browser/` | Go | `browserd` subprocess supervisor, browser tool wrappers, Teach-a-Task recorder. |
 | `daemon/internal/tools/` | Go | MCP manager, Open Connector config/registration, GitHub, Gmail, delegation. |
 | `daemon/internal/ipc/` | Go | Local Unix domain socket NDJSON protocol, server, and client. |
-| `daemon/internal/transport/` | Go | `/v1/ws` WebSocket server, Noise_IK E2EE handshake, zero-payload push notifications. |
+| `daemon/internal/transport/` | Go | `/v1/ws` Noise_IK E2EE server, `/v1/web/ws` & `/api/web/*` browser session auth, `/healthz`, `/readyz`, zero-payload push notifications. |
 | `daemon/internal/autonomy/` | Go | Cron scheduling and autonomous routine runner. |
 | `daemon/internal/tui/` | Go (Bubble Tea) | Terminal UI client over local IPC. |
 | `daemon/internal/vault/` | Go | Encrypted secret store (`vault.enc`). |
+| `daemon/internal/webui/` | Go + HTML/CSS/JS | Embedded self-hosted Web App (PWA) served via `go:embed` with strict CSP and zero `innerHTML`. |
 | `browserd/main.py` | Python 3.12 | Camoucat + Playwright NDJSON stdio worker. |
-| `android/` | Kotlin + Compose | Android client (`crypto/`, `data/`, `protocol/`, `ui/`). |
 | `deploy/` | Bash + systemd | `install.sh` (Debian 13) and `locusd.service` (`MemoryMax=1536M`). |
 | `protocol/` | Markdown + JSON Schema | Normative `locus.v1` spec and message schemas. |
 
@@ -55,10 +55,6 @@ Always check the local skill `.agents/skills/locus-build/SKILL.md` for preinstal
   python3 browserd/main.py
   # or using the project venv on Linux:
   ~/.local/venv/browserd/bin/python browserd/main.py
-  ```
-- **Android debug build & unit tests:**
-  ```bash
-  cd android && ./gradlew assembleDebug testDebugUnitTest
   ```
 
 ## 4. Non-Negotiable Invariants (NEVER Violate)

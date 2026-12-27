@@ -89,8 +89,9 @@ type WSServer struct {
 	registry *runtime.Registry
 	logger   *slog.Logger
 
-	mu     sync.Mutex
-	active map[string][]*activeWSConn // deviceID -> active sessions
+	mu          sync.Mutex
+	active      map[string][]*activeWSConn // deviceID -> active sessions
+	webSessions map[string]webSession      // opaque session token -> browser session
 }
 
 func NewWSServer(id *VMIdentity, st *store.Store, eng *runtime.Engine, logger *slog.Logger) *WSServer {
@@ -98,11 +99,12 @@ func NewWSServer(id *VMIdentity, st *store.Store, eng *runtime.Engine, logger *s
 		logger = slog.Default()
 	}
 	return &WSServer{
-		identity: id,
-		store:    st,
-		engine:   eng,
-		logger:   logger,
-		active:   make(map[string][]*activeWSConn),
+		identity:    id,
+		store:       st,
+		engine:      eng,
+		logger:      logger,
+		active:      make(map[string][]*activeWSConn),
+		webSessions: make(map[string]webSession),
 	}
 }
 
@@ -133,6 +135,11 @@ func (s *WSServer) RevokeDevice(ctx context.Context, deviceID string) error {
 	s.mu.Lock()
 	conns := s.active[deviceID]
 	delete(s.active, deviceID)
+	for tok, sess := range s.webSessions {
+		if sess.deviceID == deviceID {
+			delete(s.webSessions, tok)
+		}
+	}
 	s.mu.Unlock()
 
 	for _, c := range conns {
@@ -144,12 +151,21 @@ func (s *WSServer) RevokeDevice(ctx context.Context, deviceID string) error {
 
 func (s *WSServer) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/ws", s.handleWS)
+	s.RegisterRoutes(mux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"v":"locus.v1"}`))
 	})
 	return mux
+}
+
+// RegisterRoutes mounts the Noise_IK /v1/ws transport and self-hosted Web PWA auth/WS endpoints on mux.
+func (s *WSServer) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/v1/ws", s.handleWS)
+	mux.HandleFunc("/v1/web/ws", s.handleWebWS)
+	mux.HandleFunc("/api/web/pair", s.handleWebPair)
+	mux.HandleFunc("/api/web/session", s.handleWebSession)
+	mux.HandleFunc("/api/web/logout", s.handleWebLogout)
 }
 
 func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +276,36 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	hsCancel()
 
+	readFrame := func(rCtx context.Context) ([]byte, error) {
+		_, ct, err := conn.Read(rCtx)
+		if err != nil {
+			return nil, err
+		}
+		plain, err := session.DecryptFrame(ct)
+		if err != nil {
+			_ = conn.Close(websocket.StatusPolicyViolation, "decrypt error")
+			return nil, err
+		}
+		return plain, nil
+	}
+	writeFrame := func(wCtx context.Context, plain []byte) error {
+		ct, err := session.EncryptFrame(plain)
+		if err != nil {
+			return err
+		}
+		return conn.Write(wCtx, websocket.MessageBinary, ct)
+	}
+	s.runSession(ctx, cancel, dev, conn, readFrame, writeFrame)
+}
+
+func (s *WSServer) runSession(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	dev *store.PairedDevice,
+	conn *websocket.Conn,
+	readFrame func(context.Context) ([]byte, error),
+	writeFrame func(context.Context, []byte) error,
+) {
 	// Track live session so revocation terminates it immediately.
 	entry := &activeWSConn{deviceID: dev.DeviceID, cancel: cancel, conn: conn}
 	s.mu.Lock()
@@ -292,13 +338,9 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		ct, err := session.EncryptFrame(plain)
-		if err != nil {
-			return err
-		}
 		wCtx, wCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer wCancel()
-		return conn.Write(wCtx, websocket.MessageBinary, ct)
+		return writeFrame(wCtx, plain)
 	}
 
 	connID := "ws-" + uuid.NewString()
@@ -322,13 +364,8 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		_, ct, err := conn.Read(ctx)
+		plain, err := readFrame(ctx)
 		if err != nil {
-			return
-		}
-		plain, err := session.DecryptFrame(ct)
-		if err != nil {
-			_ = conn.Close(websocket.StatusPolicyViolation, "decrypt error")
 			return
 		}
 		var frame ipc.ClientFrame

@@ -5,7 +5,7 @@
     <img src="https://img.shields.io/badge/protocol-locus.v1-blue" alt="Protocol" />
     <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go" />
     <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python" />
-    <img src="https://img.shields.io/badge/Kotlin-Android%20Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin" />
+    <img src="https://img.shields.io/badge/Web%20App-Self--Hosted%20PWA-F06019" alt="Web PWA" />
     <img src="https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite" />
     <img src="https://img.shields.io/badge/RAM%20cap-%E2%89%A4%201.5%20GiB-success" alt="Memory Cap" />
     <img src="https://img.shields.io/badge/security-zero--trust-critical" alt="Zero Trust" />
@@ -13,15 +13,15 @@
   </p>
 </div>
 
-Locus is a self-hosted, zero-trust AI agent daemon and companion control plane built from scratch without agent frameworks or Docker-in-Docker. It runs 24/7 as an unprivileged systemd service (`locusd`) on a Linux VM with a `<= 1.5 GiB` steady-state RAM ceiling, orchestrating sandboxed tool execution, a stealth Camoucat browser worker (`browserd`), MCP tool gateways, local CLI/TUI control, and an end-to-end encrypted Android client.
+Locus is a self-hosted, zero-trust AI agent daemon and companion control plane built from scratch without agent frameworks or Docker-in-Docker. It runs 24/7 as an unprivileged systemd service (`locusd`) on a Linux VM with a `<= 1.5 GiB` steady-state RAM ceiling, orchestrating sandboxed tool execution, a stealth Camoucat browser worker (`browserd`), MCP tool gateways, local CLI/TUI control, and an embedded **Self-Hosted Web App (PWA)** installable on desktop, Android, and iOS with zero app-store friction.
 
 ---
 
 ## Core Design Principles
 
-1. **Zero framework dependency** — Built directly in Go, Python, and Kotlin without LangChain, ZeroClaw, OpenClaw, or Docker-in-Docker.
-2. **Strict secret isolation** — Only `locusd` reads `LLM_API_KEY`, OAuth tokens, and encrypted vault entries. Child processes (`bwrap`, `browserd`, coding CLIs) are spawned with stripped environments.
-3. **Offline-first clients** — `locusd` executes tasks, routines, and watchers continuously regardless of whether the Android app or TUI is connected.
+1. **Zero framework dependency** — Built directly in Go, Python, and vanilla Web standards without LangChain, ZeroClaw, OpenClaw, or Docker-in-Docker.
+2. **Strict secret isolation** — Only `locusd` reads `LLM_API_KEY`, OAuth tokens, and encrypted vault entries. Child processes (`bwrap`, `browserd`, coding CLIs) are spawned with stripped environments, and an in-memory `strings.Replacer` secret redactor scrubs tool outputs before persisting or sending to the LLM.
+3. **Offline-first clients** — `locusd` executes tasks, routines, and watchers continuously regardless of whether the Web App or TUI is connected.
 4. **Deterministic taint escalation** — Ingesting untrusted external content (`browser.*`, `gmail.read`, webhooks, or any tool returning `untrusted: true`) marks `tasks.tainted = 1`. While tainted, side-effect tools (`git.push`, `github.create_pr`, `gmail.send`, `gmail.trash`, network-enabled `bwrap`, write MCP tools) are forced to `ASK` in Go code.
 5. **Idempotent side effects** — Tool executions are keyed by `sha256(task_id + ":" + step_index + ":" + tool_name + ":" + canonical_args_json)`. Completed keys return cached results without re-execution.
 6. **Hard resource caps** — Steady-state memory is capped at `1536M` (`locusd.service`). `browserd` is guarded by a single-slot mutex (max 1 Camoucat context) and emits `0 FPS` when live streaming is disabled.
@@ -37,13 +37,13 @@ See [protocol/locus.v1.md](protocol/locus.v1.md) for the normative wire protocol
 flowchart LR
     subgraph Clients
         TUI["Local CLI / TUI\n(locus tui)"]
-        Android["Android App\n(Jetpack Compose)"]
+        WebPWA["Self-Hosted Web PWA\n(Embedded in locusd)"]
     end
 
     subgraph VM["Linux VM (<= 1.5 GiB RAM)"]
         subgraph Daemon["locusd (Go)"]
             IPC["Unix Socket IPC\nNDJSON (0600)"]
-            WS["WebSocket /v1/ws\nNoise_IK E2EE"]
+            WS["Web PWA & WS\n(/, /v1/web/ws, /v1/ws)"]
             Runtime["Runtime Engine\n& Policy / Taint Gate"]
             Store[("SQLite WAL\n+ Event Log")]
             Vault[("Encrypted Vault\nvault.enc")]
@@ -62,7 +62,7 @@ flowchart LR
     end
 
     TUI -->|NDJSON| IPC
-    Android -->|Noise_IK over WSS| WS
+    WebPWA -->|HTTPS + HttpOnly Session / WSS| WS
     IPC --> Runtime
     WS --> Runtime
     Autonomy --> Runtime
@@ -82,33 +82,29 @@ flowchart LR
 
 ```text
 .
-├── android/                  # Kotlin / Jetpack Compose Android client
-│   └── app/src/main/java/dev/locus/
-│       ├── crypto/           # Android Keystore & Noise_IK handshake
-│       ├── data/             # WebSocket client & UnifiedPush receiver
-│       ├── protocol/         # Wire protocol models (locus.v1)
-│       └── ui/               # Compose UI screens & theme
 ├── browserd/                 # Python Camoucat + Playwright NDJSON stdio worker
 │   ├── main.py
 │   └── requirements.txt
-├── daemon/                   # Go daemon, CLI, and TUI
+├── daemon/                   # Go daemon, CLI, TUI, and embedded Web PWA
 │   ├── cmd/locus/            # CLI entrypoint (`serve`, `tui`, `doctor`, `pair`, ...)
 │   └── internal/
 │       ├── autonomy/         # Scheduled cron & routine runner
 │       ├── browser/          # browserd supervisor, tools, Teach-a-Task recorder
 │       ├── ipc/              # Local Unix domain socket NDJSON server/client
-│       ├── policy/           # Canonical JSON, taint/ASK rules, auto-reviewer
-│       ├── runtime/          # Task engine, LLM client, tool registry
+│       ├── policy/           # Canonical JSON, taint/ASK rules, auto-reviewer, secret redactor
+│       ├── runtime/          # Task engine, LLM client, context budget, workspace tools
 │       ├── sandbox/          # Bubblewrap runner & CLI delegation
 │       ├── store/            # SQLite WAL store & SQL migrations
 │       ├── tools/            # MCP manager, Open Connector, GitHub, Gmail
-│       ├── transport/        # WebSocket /v1/ws, Noise_IK, UnifiedPush notify
+│       ├── transport/        # WebSocket /v1/ws & /v1/web/ws, Noise_IK, /healthz, /readyz
 │       ├── tui/              # Bubble Tea terminal UI
-│       └── vault/            # Encrypted secret store
+│       ├── vault/            # Encrypted secret store
+│       └── webui/            # Embedded self-hosted Web App (PWA) via go:embed
 ├── deploy/                   # Debian 13 installer & hardened systemd unit
 │   ├── install.sh
 │   └── locusd.service
-├── docs/                     # Detailed technical documentation
+├── docs/                     # Detailed technical documentation & brand assets
+│   ├── assets/
 │   ├── architecture.md
 │   ├── deployment.md
 │   ├── development.md
@@ -130,14 +126,15 @@ flowchart LR
    go test ./...
    go build -o ../bin/locus ./cmd/locus
    ```
-2. **Run the daemon in demo mode** (no `LLM_API_KEY` required):
+2. **Run the daemon with the embedded Self-Hosted Web PWA**:
    ```bash
-   ./bin/locus serve
+   ./bin/locus serve --listen 127.0.0.1:8787
    ```
-   Or with an OpenAI-compatible LLM:
+   Open `http://127.0.0.1:8787` in your browser, run `./bin/locus pair`, and paste the single-use `pair_token` (or JSON) to pair your browser session!
+   Or run with an OpenAI-compatible LLM:
    ```bash
    export LLM_API_KEY="sk-..."
-   ./bin/locus serve --llm openai --model gpt-4o-mini
+   ./bin/locus serve --llm openai --model gpt-4o-mini --listen 127.0.0.1:8787
    ```
 3. **Open the terminal UI**:
    ```bash
@@ -254,7 +251,7 @@ Altare's **Always Free** plan ($0/month per team, no credit card required within
      altr tunnel 8787
      ```
      *(Or open a public TCP port with `altr ws ports add locus 8787 --label ws` and put Caddy in front for TLS.)*
-   - Generate your 120-second single-use TOFU pairing QR JSON and paste it into the Locus Android app:
+   - Generate your 120-second single-use pairing token and open your Altare Tunnel HTTPS URL in any mobile or desktop browser (and tap **Add to Home Screen** to install the PWA):
      ```bash
      sudo -u locus /usr/local/bin/locus pair \
        --db /var/lib/locus/locus.db \
@@ -299,7 +296,7 @@ See [docs/deployment.md](docs/deployment.md) for the complete deployment & Altar
 | `locus serve` | Start `locusd` (SQLite store, sandbox, LLM client, MCP gateway, IPC socket, optional `/v1/ws` listener). |
 | `locus tui` | Launch the interactive Bubble Tea terminal client over local Unix socket IPC. |
 | `locus doctor` | Check runtime prerequisites (sandbox, database, socket, environment). |
-| `locus pair` | Generate a 120-second single-use `pair_token` and render a TOFU QR payload for the Android app. |
+| `locus pair` | Generate a 120-second single-use `pair_token` for pairing the Web App (PWA) or Noise_IK clients. |
 | `locus devices` | List or revoke paired devices (`locus devices revoke <device_id>`). |
 | `locus vault` | Manage encrypted secrets stored in `vault.enc`. |
 | `locus auth` | Configure authentication credentials for connected services. |
@@ -329,11 +326,6 @@ See [docs/deployment.md](docs/deployment.md) for the complete deployment & Altar
 Run all Go tests:
 ```bash
 cd daemon && go test ./...
-```
-
-Run Android unit tests & debug APK build:
-```bash
-cd android && ./gradlew assembleDebug testDebugUnitTest
 ```
 
 ---

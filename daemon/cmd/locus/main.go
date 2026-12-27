@@ -27,6 +27,7 @@ import (
 	"github.com/mevarx/locus/daemon/internal/transport"
 	"github.com/mevarx/locus/daemon/internal/tui"
 	"github.com/mevarx/locus/daemon/internal/vault"
+	"github.com/mevarx/locus/daemon/internal/webui"
 )
 
 func main() {
@@ -249,6 +250,15 @@ func cmdServe(args []string) error {
 		Workers: 2,
 		Logger:  logger,
 	})
+	// Defense-in-depth secret scrubber (in-memory strings.Replacer; never logs raw secrets).
+	redactor := policy.NewRedactor(policy.DefaultMinSecretLength)
+	redactor.AddEnv("LLM_API_KEY", "GITHUB_TOKEN", "OPEN_CONNECTOR_API_KEY", vault.KeyEnvVar)
+	for _, name := range vt.ListNames() {
+		if val, gErr := vt.Get(name); gErr == nil {
+			redactor.Add(val)
+		}
+	}
+	eng.SetRedactor(redactor)
 	eng.SetDiffProvider(tools.GitDiffStat)
 	runtime.RegisterMilestone4Tools(reg, st, eng)
 	if err := eng.Start(ctx); err != nil {
@@ -279,8 +289,14 @@ func cmdServe(args []string) error {
 		wsSrv.SetAutonomy(autonomyRunner)
 		wsSrv.SetMCP(mcpMgr, reg)
 		httpSrv := &http.Server{
-			Addr:              addr,
-			Handler:           wsSrv.Handler(),
+			Addr: addr,
+			Handler: transport.NewHealthMux(nil, transport.HealthConfig{
+				Store:       st,
+				SandboxMode: probe.Mode,
+				StartTime:   time.Now().UTC(),
+				WSServer:    wsSrv,
+				WebUI:       webui.Handler(),
+			}),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {
@@ -290,7 +306,7 @@ func cmdServe(args []string) error {
 			_ = httpSrv.Shutdown(shutCtx)
 		}()
 		go func() {
-			logger.Info("locusd ws listening", "addr", addr, "vm_pubkey", vmID.PubkeyBase64())
+			logger.Info("locusd web & ws listening", "addr", addr, "web_url", "http://"+addr, "vm_pubkey", vmID.PubkeyBase64())
 			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("ws server failed", "err", err)
 			}

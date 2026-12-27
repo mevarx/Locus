@@ -106,6 +106,8 @@ func RegisterBuiltinTools(r *Registry, runner *sandbox.Runner) {
 	r.Register(&sandboxExecTool{runner: runner, forceNet: true})
 	r.Register(&workspaceReadTool{})
 	r.Register(&workspaceWriteTool{})
+	r.Register(&workspaceEditTool{})
+	r.Register(&workspaceListTool{})
 }
 
 type sandboxExecTool struct {
@@ -203,7 +205,24 @@ func (w *workspaceReadTool) Meta() policy.ToolMeta {
 }
 
 func (w *workspaceReadTool) Description() string {
-	return "Read a file inside the bot workspace (capped at 64 KiB)."
+	return "Read a file inside the bot workspace (supports optional 1-indexed start_line and end_line; capped at 64 KiB)."
+}
+
+func intArg(args map[string]any, key string) (int, bool) {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 func (w *workspaceReadTool) Execute(_ context.Context, bot *store.Bot, args map[string]any) (ToolOutput, error) {
@@ -212,11 +231,59 @@ func (w *workspaceReadTool) Execute(_ context.Context, bot *store.Bot, args map[
 	if err != nil {
 		return ToolOutput{}, err
 	}
+	startLine, hasStart := intArg(args, "start_line")
+	endLine, hasEnd := intArg(args, "end_line")
+
 	f, err := os.Open(target)
 	if err != nil {
 		return ToolOutput{}, err
 	}
 	defer f.Close()
+
+	// Line-sliced read prevents huge files from wasting context tokens or RAM.
+	if hasStart || hasEnd {
+		if startLine < 1 {
+			startLine = 1
+		}
+		if hasEnd && endLine < startLine {
+			return ToolOutput{}, errors.New("workspace.read: end_line must be >= start_line")
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 4*1024*1024))
+		if err != nil {
+			return ToolOutput{}, err
+		}
+		lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+		totalLines := len(lines)
+		if startLine > totalLines {
+			return ToolOutput{Data: map[string]any{
+				"path":        rel,
+				"content":     "",
+				"start_line":  startLine,
+				"end_line":    totalLines,
+				"total_lines": totalLines,
+				"truncated":   false,
+			}}, nil
+		}
+		actualEnd := totalLines
+		if hasEnd && endLine < actualEnd {
+			actualEnd = endLine
+		}
+		slice := strings.Join(lines[startLine-1:actualEnd], "\n")
+		truncated := false
+		if len(slice) > sandbox.MaxOutputBytes {
+			slice = slice[:sandbox.MaxOutputBytes]
+			truncated = true
+		}
+		return ToolOutput{Data: map[string]any{
+			"path":        rel,
+			"content":     slice,
+			"start_line":  startLine,
+			"end_line":    actualEnd,
+			"total_lines": totalLines,
+			"truncated":   truncated,
+		}}, nil
+	}
+
 	buf, err := io.ReadAll(io.LimitReader(f, sandbox.MaxOutputBytes+1))
 	if err != nil {
 		return ToolOutput{}, err
@@ -264,5 +331,115 @@ func (w *workspaceWriteTool) Execute(_ context.Context, bot *store.Bot, args map
 	return ToolOutput{Data: map[string]any{
 		"path":          rel,
 		"bytes_written": len(content),
+	}}, nil
+}
+
+type workspaceEditTool struct{}
+
+func (w *workspaceEditTool) Meta() policy.ToolMeta {
+	return policy.ToolMeta{
+		Name:          "workspace.edit",
+		DefaultAction: policy.DecisionAllow,
+	}
+}
+
+func (w *workspaceEditTool) Description() string {
+	return "Replace exact text (old_text -> new_text) in a file inside the bot workspace without rewriting the entire file."
+}
+
+func (w *workspaceEditTool) Execute(_ context.Context, bot *store.Bot, args map[string]any) (ToolOutput, error) {
+	rel, _ := args["path"].(string)
+	oldText, okOld := args["old_text"].(string)
+	newText, okNew := args["new_text"].(string)
+	if !okOld || oldText == "" {
+		return ToolOutput{}, errors.New("workspace.edit: missing required non-empty 'old_text' string")
+	}
+	if !okNew {
+		return ToolOutput{}, errors.New("workspace.edit: missing required 'new_text' string")
+	}
+	replaceAll, _ := args["replace_all"].(bool)
+
+	target, err := resolveSafeWorkspacePath(bot.WorkspacePath, rel)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	src := string(raw)
+	count := strings.Count(src, oldText)
+	if count == 0 {
+		return ToolOutput{}, errors.New("workspace.edit: old_text not found in file")
+	}
+	if count > 1 && !replaceAll {
+		return ToolOutput{}, fmt.Errorf("workspace.edit: old_text matched %d times; provide more surrounding context or set replace_all=true", count)
+	}
+	var updated string
+	replaced := 1
+	if replaceAll {
+		updated = strings.ReplaceAll(src, oldText, newText)
+		replaced = count
+	} else {
+		updated = strings.Replace(src, oldText, newText, 1)
+	}
+	if err := os.WriteFile(target, []byte(updated), 0o640); err != nil {
+		return ToolOutput{}, err
+	}
+	return ToolOutput{Data: map[string]any{
+		"path":         rel,
+		"replacements": replaced,
+	}}, nil
+}
+
+type workspaceListTool struct{}
+
+func (w *workspaceListTool) Meta() policy.ToolMeta {
+	return policy.ToolMeta{
+		Name:          "workspace.list",
+		ReadOnly:      true,
+		DefaultAction: policy.DecisionAllow,
+	}
+}
+
+func (w *workspaceListTool) Description() string {
+	return "List directory entries inside the bot workspace (capped at 200 entries)."
+}
+
+func (w *workspaceListTool) Execute(_ context.Context, bot *store.Bot, args map[string]any) (ToolOutput, error) {
+	rel, _ := args["path"].(string)
+	if strings.TrimSpace(rel) == "" {
+		rel = "."
+	}
+	target, err := resolveSafeWorkspacePath(bot.WorkspacePath, rel)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	const maxEntries = 200
+	truncated := len(entries) > maxEntries
+	limit := len(entries)
+	if truncated {
+		limit = maxEntries
+	}
+	out := make([]map[string]any, 0, limit)
+	for _, entry := range entries[:limit] {
+		var size int64
+		if info, iErr := entry.Info(); iErr == nil {
+			size = info.Size()
+		}
+		out = append(out, map[string]any{
+			"name":       entry.Name(),
+			"is_dir":     entry.IsDir(),
+			"size_bytes": size,
+		})
+	}
+	return ToolOutput{Data: map[string]any{
+		"path":      rel,
+		"entries":   out,
+		"truncated": truncated,
 	}}, nil
 }

@@ -1,0 +1,22 @@
+{
+  "name": "Locus — Zero-Trust Agent Control",
+  "short_name": "Locus",
+  "description": "Self-hosted zero-trust AI agent control plane (locus.v1)",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080C0F",
+  "theme_color": "#080C0F",
+  "icons": [
+    {
+      "src": "/locus-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/locus-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

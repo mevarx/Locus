@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -348,7 +347,7 @@ func (s *Supervisor) ensureWorkerLocked() error {
 	cmd := exec.Command(s.pythonPath, "-u", s.scriptPath)
 	// Invariant 2 (SECRET_ISOLATION): browserd gets zero host secrets.
 	cmd.Env = SanitizedBrowserEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setWorkerProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("browserd stdin pipe: %w", err)
@@ -393,9 +392,7 @@ func (s *Supervisor) stopWorkerLocked() {
 	s.stdin = nil
 	s.scanner = nil
 
-	if cmd.Process != nil && cmd.Process.Pid > 0 {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	}
+	terminateWorkerProcessGroup(cmd)
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
@@ -404,9 +401,7 @@ func (s *Supervisor) stopWorkerLocked() {
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
-		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+		killWorkerProcessGroup(cmd)
 		<-done
 	}
 	s.activeWorkers.Add(-1)
