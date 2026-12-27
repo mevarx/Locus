@@ -48,7 +48,9 @@ jobs:
             ./internal/tui/... \
             ./internal/vault/... \
             ./internal/webui/...
-          go test -v ./cmd/locus -run 'TestMilestone1|TestMilestone2|TestMilestone4|TestMilestone5|TestOpenConnector'
+          # Note: internal/browser, TestMilestone3Gate, and TestMilestone5Gate (browser.frame step)
+          # require the Camoucat Firefox binary (`python -m camoucat fetch`).
+          go test -v ./cmd/locus -run 'TestMilestone1|TestMilestone2|TestMilestone4|TestOpenConnector'
 
       - name: Build static Linux binary
         working-directory: daemon
