@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Publish Release (${{ github.ref_name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: Build static binaries & checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          build_target() {
+            local goos="$1"
+            local goarch="$2"
+            local ext="$3"
+            local out="locus"
+            if [ "$goos" = "windows" ]; then out="locus.exe"; fi
+            echo "Building ${goos}/${goarch}..."
+            (cd daemon && GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "../dist/${out}" ./cmd/locus)
+            if [ "$ext" = "zip" ]; then
+              (cd dist && zip -q "locus_${TAG}_${goos}_${goarch}.zip" "$out" && rm -f "$out")
+            else
+              (cd dist && tar -czf "locus_${TAG}_${goos}_${goarch}.tar.gz" "$out" && rm -f "$out")
+            fi
+          }
+
+          build_target linux amd64 tar.gz
+          build_target linux arm64 tar.gz
+          build_target windows amd64 zip
+
+          (cd dist && sha256sum locus_*.tar.gz locus_*.zip > checksums.txt)
+          ls -lh dist/
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/locus_*.tar.gz
+            dist/locus_*.zip
+            dist/checksums.txt
+          generate_release_notes: false

@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  daemon:
+    name: Go Daemon (vet, tests, static build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: Install bubblewrap & enable unprivileged userns
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap sqlite3
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Vet & test Go packages
+        working-directory: daemon
+        run: |
+          go vet ./...
+          go test \
+            ./internal/autonomy/... \
+            ./internal/ipc/... \
+            ./internal/policy/... \
+            ./internal/runtime/... \
+            ./internal/sandbox/... \
+            ./internal/store/... \
+            ./internal/tools/... \
+            ./internal/transport/... \
+            ./internal/tui/... \
+            ./internal/vault/... \
+            ./internal/webui/...
+          go test -v ./cmd/locus -run 'TestMilestone1|TestMilestone2|TestMilestone4|TestMilestone5|TestOpenConnector'
+
+      - name: Build static Linux binary
+        working-directory: daemon
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../bin/locus ./cmd/locus
+          chmod +x ../bin/locus
+          ../bin/locus --help >/dev/null || true
+
+  hub:
+    name: Locus Hub (TypeScript, bundle, Noise_IK interop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hub/package-lock.json
+
+      - name: Install Hub dependencies
+        working-directory: hub
+        run: npm ci
+
+      - name: Type-check Worker & bundle client
+        working-directory: hub
+        run: |
+          npx tsc --noEmit
+          npm run build:client
+
+      - name: Run Noise_IK Go<->JS interop & Worker API tests
+        working-directory: hub
+        run: npm test
+
+  checks:
+    name: Lint (browserd, Web UI JS, shell, LF endings)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compile-check browserd/main.py
+        run: python -m py_compile browserd/main.py
+
+      - name: Syntax-check embedded Web UI JS
+        run: |
+          node --check daemon/internal/webui/static/app.js
+          node --check daemon/internal/webui/static/theme.js
+          node --check daemon/internal/webui/static/transport-session.js
+
+      - name: Syntax-check shell scripts & enforce LF endings
+        run: |
+          bash -n deploy/install.sh
+          bash -n .agents/setup.sh
+          if grep -rn $'\r' deploy/*.sh deploy/*.service .agents/*.sh daemon/internal/store/migrations/*.sql; then
+            echo "Found CRLF line endings in Linux script/unit/SQL files" >&2
+            exit 1
+          fi

@@ -2,6 +2,7 @@
   <img src="docs/assets/locus-logo.png" alt="Locus Logo" width="96" />
   <h1>Locus (<code>locus.v1</code>)</h1>
   <p>
+    <a href="https://github.com/mevarx/Locus/actions/workflows/ci.yml"><img src="https://github.com/mevarx/Locus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/protocol-locus.v1-blue" alt="Protocol" />
     <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go" />
     <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python" />
