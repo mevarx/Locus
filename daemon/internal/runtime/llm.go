@@ -150,6 +150,47 @@ type openAIToolCall struct {
 	} `json:"function"`
 }
 
+// sanitizeOpenAIToolName converts a canonical Locus tool name (e.g. "fs.read")
+// into a wire name allowed by OpenAI's function-calling schema (^[a-zA-Z0-9_-]{1,64}$).
+func sanitizeOpenAIToolName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "tool"
+	}
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+func makeUniqueWireName(base string, used map[string]string) string {
+	wire := sanitizeOpenAIToolName(base)
+	if _, exists := used[wire]; !exists {
+		return wire
+	}
+	for i := 2; ; i++ {
+		suffix := fmt.Sprintf("_%d", i)
+		prefix := wire
+		if len(prefix)+len(suffix) > 64 {
+			prefix = prefix[:64-len(suffix)]
+		}
+		candidate := prefix + suffix
+		if _, exists := used[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
 func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMResponse, error) {
 	model := c.model
 	if req.Bot != nil && req.Bot.Model != "" && req.Bot.Model != "demo" {
@@ -176,8 +217,11 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 		}
 	}
 
+	wireToCanonical := make(map[string]string, len(req.Tools))
 	toolsPayload := make([]map[string]any, 0, len(req.Tools))
 	for _, td := range req.Tools {
+		wireName := makeUniqueWireName(td.Name, wireToCanonical)
+		wireToCanonical[wireName] = td.Name
 		var params any = map[string]any{
 			"type":                 "object",
 			"additionalProperties": true,
@@ -188,7 +232,7 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 		toolsPayload = append(toolsPayload, map[string]any{
 			"type": "function",
 			"function": map[string]any{
-				"name":        td.Name,
+				"name":        wireName,
 				"description": td.Description,
 				"parameters":  params,
 			},
@@ -259,7 +303,11 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 				return LLMResponse{}, fmt.Errorf("decode tool arguments: %w", err)
 			}
 		}
-		out.ToolCall = &ProposedToolCall{Name: tc.Function.Name, Args: args}
+		toolName := tc.Function.Name
+		if canon, ok := wireToCanonical[toolName]; ok {
+			toolName = canon
+		}
+		out.ToolCall = &ProposedToolCall{Name: toolName, Args: args}
 	}
 	return out, nil
 }
