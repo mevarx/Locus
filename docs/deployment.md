@@ -215,6 +215,44 @@ Locus works with any OpenAI-compatible `/v1/chat/completions` API via `LLM_BASE_
    # Or open a raw TCP port (46000-47999) and terminate TLS with Caddy:
    altr ws ports add locus 8787 --label ws
    ```
+
+---
+
+## 7. Optional Full-Computer GUI (`--enable-desktop`)
+
+On larger VMs (**4+ GiB RAM recommended**) or Linux homelabs, you can enable the opt-in **`desktopd`** sidecar to give Locus full-computer GUI control and live streaming inside the Web PWA **Desktop (`5`)** tab. It is **disabled by default** so small VMs stay under `1.5 GiB` RAM.
+
+1. **Install X11 dependencies (Debian 13):**
+   ```bash
+   sudo bash deploy/install.sh --with-desktop
+   ```
+   *(Installs `xvfb`, `openbox`, `xdotool`, `scrot`, `xterm`, copies `desktopd/main.py` to `/opt/locus/desktopd/`, and installs optional `mss` + `Pillow` for fast JPEG capture.)*
+2. **Start `locusd` in `virtual` mode (isolated headless VM display):**
+   ```bash
+   locus serve --enable-desktop --desktop-mode virtual --desktop-display :99 --desktop-resolution 1280x720
+   ```
+   *(Or set `LOCUS_ENABLE_DESKTOP=1`, `LOCUS_DESKTOP_MODE=virtual`, `LOCUS_DESKTOP_DISPLAY=:99`, `LOCUS_DESKTOP_RESOLUTION=1280x720` in `/etc/locus/locus.env`.)*
+3. **Or attach to an existing Linux homelab desktop (`attach` mode):**
+   ```bash
+   locus serve --enable-desktop --desktop-mode attach --desktop-display :0
+   ```
+   > **Warning:** In `attach` mode, the agent controls your live desktop cursor and keyboard. Use **Restricted** mode (or click **Take over** in the Desktop tab) when working alongside it.
+4. **Security & idle guarantees:**
+   - `desktopd` runs with a **stripped environment** (zero `LLM_API_KEY` or vault secrets).
+   - No VNC port (`5900`) is exposed publicly; frames travel over the authenticated `/v1/web/ws` session behind Passkeys + `HttpOnly; SameSite=Strict`.
+   - Streaming emits **`0 FPS`** whenever no Desktop tab is actively streaming, and stops automatically on tab switch, page hide, or WebSocket disconnect.
+   - Use **Type secret** inside the Desktop tab to type passwords directly into `desktopd` without touching SQLite, logs, or LLM transcripts.
+
+5. **Cross-platform notes (Windows & macOS):**
+   - On **Windows** and **macOS**, `--enable-desktop` automatically runs in `native` mode (no `Xvfb` needed):
+     - **Windows:** `mss` + `Pillow` (fallback: PowerShell `System.Drawing`) for capture, stdlib `ctypes` (`SendInput` / `SetCursorPos`) for input.
+     - **macOS:** `mss` + `Pillow` (fallback: `screencapture`) for capture, `Quartz` / `cliclick` / `osascript` for input (grant Screen Recording & Accessibility permissions to your terminal/Python).
+   - Build static binaries for all three platforms from `daemon/` with `CGO_ENABLED=0`:
+     ```bash
+     GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o ../bin/locus-linux-amd64 ./cmd/locus
+     GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o ../bin/locus-darwin-arm64 ./cmd/locus
+     GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../bin/locus-windows-amd64.exe ./cmd/locus
+     ```
 4. **Enable coding agents to monitor and tune VMs via `altr mcp`:**
    ```bash
    claude mcp add altare -- altr mcp

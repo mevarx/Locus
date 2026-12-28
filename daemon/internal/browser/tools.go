@@ -16,10 +16,44 @@ import (
 // All browser tools set UntrustedSource: true so external DOM text always taints the task (Invariant 4).
 func RegisterTools(reg *runtime.Registry, sup *Supervisor, st *store.Store) {
 	reg.Register(&openTool{sup: sup})
+	reg.Register(&snapshotTool{sup: sup})
 	reg.Register(&interactTool{sup: sup})
 	reg.Register(&collectTool{sup: sup})
 	reg.Register(&handoffTool{sup: sup})
 	reg.Register(&replaySkillTool{sup: sup, store: st})
+}
+
+// --- browser.snapshot ---
+
+type snapshotTool struct{ sup *Supervisor }
+
+func (t *snapshotTool) Meta() policy.ToolMeta {
+	return policy.ToolMeta{
+		Name:            "browser.snapshot",
+		ReadOnly:        true,
+		UntrustedSource: true,
+		DefaultAction:   policy.DecisionAllow,
+	}
+}
+
+func (t *snapshotTool) Description() string {
+	return "Return a compact interactive accessibility/DOM snapshot with e0/e1 refs (passwords masked; marks task tainted)."
+}
+
+func (t *snapshotTool) Execute(ctx context.Context, _ *store.Bot, _ map[string]any) (runtime.ToolOutput, error) {
+	resp, err := t.sup.Snapshot(ctx)
+	if err != nil {
+		return runtime.ToolOutput{Untrusted: true}, err
+	}
+	return runtime.ToolOutput{
+		Untrusted: true,
+		Data: map[string]any{
+			"url":       resp.URL,
+			"title":     resp.Title,
+			"snapshot":  resp.Snapshot,
+			"ref_count": resp.RefCount,
+		},
+	}, nil
 }
 
 // --- browser.open ---

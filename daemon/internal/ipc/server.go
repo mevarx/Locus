@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +34,11 @@ func ResolveSocketPath(flagVal string) string {
 	if s := strings.TrimSpace(os.Getenv("LOCUS_SOCKET")); s != "" {
 		return s
 	}
-	if isDirWritable("/run") {
+	if goruntime.GOOS == "windows" {
+		// Keep default socket path short (Windows AF_UNIX has a 108-byte sun_path limit).
+		return filepath.Join(os.TempDir(), "locusd.sock")
+	}
+	if goruntime.GOOS != "darwin" && isDirWritable("/run") {
 		return "/run/locusd.sock"
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" && isDirWritable(xdg) {
@@ -152,9 +157,11 @@ func (s *Server) Listen() error {
 	if err != nil {
 		return fmt.Errorf("listen unix %s: %w", s.socketPath, err)
 	}
-	if err := os.Chmod(s.socketPath, 0o600); err != nil {
-		_ = ln.Close()
-		return fmt.Errorf("chmod socket: %w", err)
+	if goruntime.GOOS != "windows" {
+		if err := os.Chmod(s.socketPath, 0o600); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("chmod socket: %w", err)
+		}
 	}
 	s.ln = ln
 	return nil

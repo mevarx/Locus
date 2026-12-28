@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,14 +32,16 @@ func TestVaultRoundTripPermissionsAndTamperRejection(t *testing.T) {
 		t.Fatalf("Set gmail_refresh_token: %v", err)
 	}
 
-	// File permissions must be 0600.
-	for _, p := range []string{vPath, kPath} {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatalf("stat %s: %v", p, err)
-		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("expected 0600 on %s, got %o", p, perm)
+	// File permissions must be 0600 on POSIX platforms (Windows uses NTFS ACLs).
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{vPath, kPath} {
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("stat %s: %v", p, err)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("expected 0600 on %s, got %o", p, perm)
+			}
 		}
 	}
 

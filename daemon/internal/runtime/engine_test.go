@@ -391,3 +391,28 @@ func TestEngineBotHandoffTaintInheritanceAndReadOnlyTask(t *testing.T) {
 		t.Fatalf("proactive_idle read_only violated: workspace.write executed %d times", writer.calls.Load())
 	}
 }
+
+func TestEngineSteerTaskBufferAndDrain(t *testing.T) {
+	eng := &Engine{
+		active: make(map[string]context.CancelFunc),
+		steer:  make(map[string][]string),
+	}
+	// Inactive task rejects steering.
+	if eng.SteerTask("missing", "stop") {
+		t.Fatal("expected SteerTask to return false for inactive task")
+	}
+	eng.active["t-1"] = func() {}
+	if !eng.SteerTask("t-1", "focus on tests") {
+		t.Fatal("expected SteerTask to accept message for active task")
+	}
+	if !eng.SteerTask("t-1", "keep diff small") {
+		t.Fatal("expected second SteerTask accepted")
+	}
+	lines := eng.drainSteer("t-1")
+	if len(lines) != 2 || lines[0] != "focus on tests" || lines[1] != "keep diff small" {
+		t.Fatalf("unexpected drained steer lines: %+v", lines)
+	}
+	if again := eng.drainSteer("t-1"); len(again) != 0 {
+		t.Fatalf("expected empty drain after first drain, got %+v", again)
+	}
+}

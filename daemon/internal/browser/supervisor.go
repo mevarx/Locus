@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,8 @@ type WorkerResponse struct {
 	Title        string   `json:"title,omitempty"`
 	Text         string   `json:"text,omitempty"`
 	DetectedGate string   `json:"detected_gate,omitempty"`
+	Snapshot     string   `json:"snapshot,omitempty"`
+	RefCount     int      `json:"ref_count,omitempty"`
 	OutFile      string   `json:"out_file,omitempty"`
 	Count        int      `json:"count,omitempty"`
 	Handoff      bool     `json:"handoff,omitempty"`
@@ -151,6 +154,9 @@ func resolvePythonPath(explicit string) string {
 	if p, err := exec.LookPath("python3"); err == nil {
 		return p
 	}
+	if p, err := exec.LookPath("python"); err == nil {
+		return p
+	}
 	return "python3"
 }
 
@@ -178,19 +184,61 @@ func resolveScriptPath(explicit string) string {
 }
 
 // SanitizedBrowserEnv returns a stripped environment with non-secret cache paths
-// so Camoucat can locate its pre-fetched browser binary without inheriting host secrets.
+// tailored for Windows, macOS, and Linux so Camoucat can locate its browser binary
+// without inheriting host secrets (Invariant 2).
 func SanitizedBrowserEnv() []string {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		home = "/tmp"
-	}
-	return []string{
-		"PATH=/usr/bin:/bin",
-		"HOME=" + home,
-		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
-		"TMPDIR=/tmp",
-		"LANG=C.UTF-8",
-		"PYTHONUNBUFFERED=1",
+	switch goruntime.GOOS {
+	case "windows":
+		sysRoot := os.Getenv("SystemRoot")
+		if strings.TrimSpace(sysRoot) == "" {
+			sysRoot = os.Getenv("WINDIR")
+		}
+		if strings.TrimSpace(sysRoot) == "" {
+			sysRoot = `C:\Windows`
+		}
+		env := []string{
+			"SYSTEMROOT=" + sysRoot,
+			"WINDIR=" + sysRoot,
+			"COMSPEC=" + filepath.Join(sysRoot, "System32", "cmd.exe"),
+			"PATHEXT=.COM;.EXE;.BAT;.CMD",
+			"PATH=" + filepath.Join(sysRoot, "System32") + ";" + sysRoot,
+			"TEMP=" + os.TempDir(),
+			"TMP=" + os.TempDir(),
+			"PYTHONUNBUFFERED=1",
+		}
+		if profile := strings.TrimSpace(os.Getenv("USERPROFILE")); profile != "" {
+			env = append(env, "USERPROFILE="+profile)
+		}
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			env = append(env, "LOCALAPPDATA="+localAppData)
+		}
+		return env
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			home = "/tmp"
+		}
+		return []string{
+			"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+			"HOME=" + home,
+			"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+			"TMPDIR=/tmp",
+			"LANG=C.UTF-8",
+			"PYTHONUNBUFFERED=1",
+		}
+	default:
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			home = "/tmp"
+		}
+		return []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + home,
+			"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+			"TMPDIR=/tmp",
+			"LANG=C.UTF-8",
+			"PYTHONUNBUFFERED=1",
+		}
 	}
 }
 
@@ -512,6 +560,10 @@ func (s *Supervisor) Open(ctx context.Context, targetURL string) (WorkerResponse
 		s.recorder.RecordStep(RecordedStep{Op: "open", URL: targetURL})
 	}
 	return resp, err
+}
+
+func (s *Supervisor) Snapshot(ctx context.Context) (WorkerResponse, error) {
+	return s.call(ctx, map[string]any{"op": "snapshot"})
 }
 
 func (s *Supervisor) Interact(ctx context.Context, p InteractParams) (WorkerResponse, error) {

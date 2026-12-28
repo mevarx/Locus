@@ -276,7 +276,8 @@ func (s *Store) EnsureDefaultBot(ctx context.Context, workspaceRoot string) (*Bo
 		"git.clone", "git.push", "github.create_pr",
 		"gmail.read", "gmail.send", "gmail.trash",
 		"delegate.cli",
-		"browser.open", "browser.interact", "browser.collect", "browser.handoff", "browser.replay_skill",
+		"browser.open", "browser.snapshot", "browser.interact", "browser.collect", "browser.handoff", "browser.replay_skill",
+		"web.read", "desktop.*",
 		"bot.handoff", "memory.get", "memory.set", "memory.delete",
 		"mcp.*",
 	})
@@ -284,7 +285,7 @@ func (s *Store) EnsureDefaultBot(ctx context.Context, workspaceRoot string) (*Bo
 	bot = &Bot{
 		ID:               DefaultBotID,
 		Name:             "Locus Default",
-		SystemPrompt:     "You are Locus, a zero-trust autonomous engineering assistant.",
+		SystemPrompt:     loadSoul("locus.md", "You are Locus, a zero-trust autonomous engineering assistant."),
 		Model:            "demo",
 		AllowedToolsJSON: string(allowed),
 		PolicyRulesJSON:  string(rules),

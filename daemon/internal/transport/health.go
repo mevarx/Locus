@@ -19,6 +19,7 @@ type HealthConfig struct {
 	SandboxReason string
 	LLMMode       string
 	BrowserStatus func() map[string]any
+	DesktopStatus func() map[string]any
 	MCPStatus     func() map[string]any
 	StartTime     time.Time
 	WSServer      *WSServer
@@ -50,6 +51,9 @@ func BuildHealthSnapshot(cfg HealthConfig) map[string]any {
 	}
 	if cfg.BrowserStatus != nil {
 		payload["browserd"] = cfg.BrowserStatus()
+	}
+	if cfg.DesktopStatus != nil {
+		payload["desktopd"] = cfg.DesktopStatus()
 	}
 	if cfg.MCPStatus != nil {
 		payload["mcp"] = cfg.MCPStatus()

@@ -18,6 +18,7 @@ import (
 
 	"github.com/mevarx/locus/daemon/internal/autonomy"
 	"github.com/mevarx/locus/daemon/internal/browser"
+	"github.com/mevarx/locus/daemon/internal/desktop"
 	"github.com/mevarx/locus/daemon/internal/ipc"
 	"github.com/mevarx/locus/daemon/internal/policy"
 	"github.com/mevarx/locus/daemon/internal/runtime"
@@ -92,6 +93,28 @@ func defaultWorkspaceRoot() string {
 	return filepath.Join(defaultDataDir(), "bots")
 }
 
+func envOrDefault(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func parseResolution(s string) (int, int) {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(s)), "x")
+	if len(parts) != 2 {
+		return 1280, 720
+	}
+	var w, h int
+	if _, err := fmt.Sscanf(parts[0], "%d", &w); err != nil || w < 320 {
+		w = 1280
+	}
+	if _, err := fmt.Sscanf(parts[1], "%d", &h); err != nil || h < 240 {
+		h = 720
+	}
+	return w, h
+}
+
 func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
@@ -107,6 +130,10 @@ func cmdServe(args []string) error {
 	enableNativeGmail := fs.Bool("enable-native-gmail", false, "Register direct native Gmail tools even when Open Connector primary MCP is configured")
 	listenAddr := fs.String("listen", os.Getenv("LOCUS_LISTEN"), "Optional HTTP/WS listen address for /v1/ws (e.g. 127.0.0.1:8787)")
 	notifyURL := fs.String("notify-url", os.Getenv("LOCUS_NOTIFY_URL"), "Optional UnifiedPush/ntfy zero-payload webhook URL")
+	enableDesktop := fs.Bool("enable-desktop", strings.TrimSpace(os.Getenv("LOCUS_ENABLE_DESKTOP")) == "1", "Enable opt-in desktopd full-computer GUI worker (virtual Xvfb or attach)")
+	desktopMode := fs.String("desktop-mode", envOrDefault("LOCUS_DESKTOP_MODE", "virtual"), "Desktop mode: virtual (Xvfb+openbox) or attach (existing DISPLAY)")
+	desktopDisplay := fs.String("desktop-display", os.Getenv("LOCUS_DESKTOP_DISPLAY"), "X11 DISPLAY for desktopd (default :99 for virtual, :0 for attach)")
+	desktopRes := fs.String("desktop-resolution", envOrDefault("LOCUS_DESKTOP_RESOLUTION", "1280x720"), "Virtual desktop resolution (WxH)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -123,6 +150,9 @@ func cmdServe(args []string) error {
 
 	if _, err := st.EnsureDefaultBot(ctx, *wsRoot); err != nil {
 		return fmt.Errorf("ensure default bot: %w", err)
+	}
+	if err := st.EnsureTeamBots(ctx, *wsRoot); err != nil {
+		return fmt.Errorf("ensure team bots: %w", err)
 	}
 
 	vp := strings.TrimSpace(*vaultPath)
@@ -165,6 +195,7 @@ func cmdServe(args []string) error {
 
 	reg := runtime.NewRegistry()
 	runtime.RegisterBuiltinTools(reg, runner)
+	reg.Register(tools.NewWebReadTool())
 
 	// Plane 4 primary MCP gateway (Open Connector) eliminates per-app OAuth setup (including Gmail, Slack, Linear, Notion).
 	mcpMgr := tools.NewMCPManager()
@@ -278,6 +309,25 @@ func cmdServe(args []string) error {
 	notifier.Start(ctx)
 	defer notifier.Stop()
 
+	var desktopSup *desktop.Supervisor
+	desktopStatusFn := func() map[string]any {
+		return map[string]any{"enabled": false, "state": "disabled"}
+	}
+	if *enableDesktop {
+		dw, dh := parseResolution(*desktopRes)
+		desktopSup = desktop.NewSupervisor(desktop.Config{
+			Mode:    *desktopMode,
+			Display: *desktopDisplay,
+			Width:   dw,
+			Height:  dh,
+			Logger:  logger,
+		})
+		defer desktopSup.Close()
+		desktop.RegisterTools(reg, desktopSup)
+		desktopStatusFn = desktopSup.Status
+		logger.Info("desktopd enabled", "mode", desktopSup.Mode(), "display", desktopSup.Display(), "resolution", fmt.Sprintf("%dx%d", dw, dh))
+	}
+
 	if addr := strings.TrimSpace(*listenAddr); addr != "" {
 		idPath := filepath.Join(filepath.Dir(*dbPath), "vm_identity.json")
 		vmID, err := transport.LoadOrCreateVMIdentity(idPath)
@@ -286,6 +336,7 @@ func cmdServe(args []string) error {
 		}
 		wsSrv := transport.NewWSServer(vmID, st, eng, logger)
 		wsSrv.SetBrowser(browserSup)
+		wsSrv.SetDesktop(desktopSup)
 		wsSrv.SetAutonomy(autonomyRunner)
 		wsSrv.SetMCP(mcpMgr, reg)
 		wsSrv.SetVault(vt)
@@ -295,6 +346,7 @@ func cmdServe(args []string) error {
 			SandboxReason: probe.Reason,
 			LLMMode:       mode,
 			BrowserStatus: browserSup.Status,
+			DesktopStatus: desktopStatusFn,
 			MCPStatus: func() map[string]any {
 				statuses := mcpMgr.Status()
 				connected := 0

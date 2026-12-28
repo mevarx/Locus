@@ -4,12 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestBwrapProbeAndIsolation(t *testing.T) {
+	if goruntime.GOOS != "linux" {
+		t.Skip("bwrap is Linux-only")
+	}
 	ctx := context.Background()
 	runner, probe := NewRunner(ctx, nil)
 	if !probe.BwrapAvailable || runner.Mode() != ModeBwrap {
@@ -103,9 +107,13 @@ func TestRestrictedRunnerAllowlistAndSecretIsolation(t *testing.T) {
 	}
 
 	// Allowed command succeeds and sees no host secrets.
+	echoEnvCmd := "echo ok && env"
+	if goruntime.GOOS == "windows" {
+		echoEnvCmd = "echo ok && set"
+	}
 	res, err := runner.Exec(ctx, ExecRequest{
 		WorkspacePath: ws,
-		Command:       "echo ok && env",
+		Command:       echoEnvCmd,
 	})
 	if err != nil || res.ExitCode != 0 || !strings.Contains(res.Stdout, "ok") {
 		t.Fatalf("expected restricted echo ok to succeed, got res=%+v err=%v", res, err)

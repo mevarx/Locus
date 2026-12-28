@@ -95,9 +95,15 @@ Every server-to-client frame on `/v1/ws` and local IPC uses the `locus.v1` envel
 | `approval.decide` | `approval_id`, `decision` (`allow_once`\|`always_allow`\|`reject`), optional `edited_args` | Resolves a pending approval gate. `reject` or non-empty `edited_args` inserts a `correction` memory row. |
 | `secret.submit` | `form_id`, `value` | Delivers sensitive input directly to `browserd` or vault. NEVER logged or stored in SQLite transcripts. |
 | `task.cancel` | `task_id` | Cancels an active or parked task. |
+| `task.steer` | `task_id`, `text` | Queues a mid-run steering message for an active task (drained before the next LLM step). |
 | `browser.stream` | `enabled` (bool) | Enables or disables JPEG frame streaming (`0 FPS` when `false`). |
 | `browser.input` | `type` (`tap`\|`type`\|`scroll`), optional `x`, `y` (0..1), optional `text`, optional `dx`, `dy` | Forwards remote interaction during takeover. |
 | `browser.record` | `action` (`start`\|`stop`), optional `skill_name` | Controls Teach-a-Task `SKILL.md` recording. |
+| `desktop.status` | `{}` | Replies with ephemeral (`seq: 0`) `desktopd` state (`enabled`, `state`, `mode`, `display`, `resolution`, `human_takeover`, `streaming_clients`, `frames_emitted`). |
+| `desktop.stream` | `enabled` (bool) | Enables or disables on-demand desktop JPEG frame streaming (`0 FPS` when `false` or disconnected). |
+| `desktop.input` | `type` (`click`\|`move`\|`drag`\|`scroll`\|`type`\|`key`), optional `x`, `y`, `x2`, `y2`, `button`, `clicks`, `text`, `combo`, `dx`, `dy` | Forwards remote human input to `desktopd`. |
+| `desktop.takeover` | `active` (bool) | Pauses or resumes mutating agent `desktop.*` tool calls while a human controls the display. |
+| `desktop.secret.type` | `value` (string) | Types sensitive text directly into `desktopd` without writing to SQLite, logs, or LLM transcripts. |
 | `mcp.status` | `{}` | Lists secret-free status snapshots for configured MCP servers (including primary Open Connector gateway). |
 | `mcp.refresh` | `{}` | Reconnects configured MCP servers and refreshes registered `mcp.<server>.*` tools dynamically. |
 | `daemon.status` | `{}` | Replies with ephemeral (`seq: 0`) secret-free telemetry matching `/healthz` plus `readyz` (used over Noise_IK E2EE by remote clients and Locus Hub). |
@@ -118,6 +124,12 @@ Every server-to-client frame on `/v1/ws` and local IPC uses the `locus.v1` envel
 | `takeover.request` | `task_id`, `bot_id`, `thread_id`, `reason`, optional `url` | Parks task in `waiting_takeover` for live browser interaction. |
 | `secret.form` | `form_id`, `task_id`, `label`, `fields` | Requests masked credential entry without passing values through the LLM. |
 | `browser.frame` | `task_id`, `url`, `jpeg_base64`, `width`, `height` | On-demand live browser frame (emitted only when streaming is enabled). |
+| `desktop.frame` | `display`, `jpeg_base64`, `width`, `height`, `ts` | Ephemeral (`seq: 0`) on-demand virtual/attach desktop frame (emitted only when `desktop.stream` is enabled). |
+| `desktop.status` | `enabled`, `state`, `mode`, `display`, `resolution`, `human_takeover`, `active_workers`, `streaming_clients`, `frames_emitted` | Ephemeral (`seq: 0`) secret-free `desktopd` status reply. |
+| `desktop.stream.ok` | `enabled` | Confirms `desktop.stream` state change. |
+| `desktop.takeover.ok` | `active` | Confirms `desktop.takeover` state change. |
+| `desktop.secret.accepted` | `ok` | Confirms `desktop.secret.type` completed without echoing any secret value. |
+| `task.steered` | `task_id`, `accepted` | Confirms whether a `task.steer` message was accepted by an active task. |
 | `routine.degraded` | `routine_id`, `bot_id`, `consecutive_zero_inputs`, `reason` | Fired after `N >= 3` consecutive routine runs with `input_count == 0`. |
 
 ---

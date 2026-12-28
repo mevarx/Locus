@@ -279,7 +279,12 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 			Message openAIChatMsg `json:"message"`
 		} `json:"choices"`
 		Usage struct {
-			TotalTokens int `json:"total_tokens"`
+			TotalTokens int      `json:"total_tokens"`
+			Cost        *float64 `json:"cost"`
+			IsBYOK      bool     `json:"is_byok"`
+			CostDetails struct {
+				UpstreamInferenceCost float64 `json:"upstream_inference_cost"`
+			} `json:"cost_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
@@ -288,11 +293,18 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 	if len(parsed.Choices) == 0 {
 		return LLMResponse{}, errors.New("openai returned zero choices")
 	}
+	costUSD := float64(parsed.Usage.TotalTokens) * 0.000002
+	if parsed.Usage.Cost != nil {
+		costUSD = *parsed.Usage.Cost
+		if parsed.Usage.IsBYOK {
+			costUSD += parsed.Usage.CostDetails.UpstreamInferenceCost
+		}
+	}
 	msg := parsed.Choices[0].Message
 	out := LLMResponse{
 		Text:       msg.Content,
 		TokensUsed: parsed.Usage.TotalTokens,
-		CostUSD:    float64(parsed.Usage.TotalTokens) * 0.000002,
+		CostUSD:    costUSD,
 		RawModel:   model,
 	}
 	if len(msg.ToolCalls) > 0 {

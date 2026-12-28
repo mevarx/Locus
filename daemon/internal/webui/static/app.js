@@ -50,6 +50,13 @@ const state = {
   devices: [],
   passkeys: [],
   approvalMode: "restricted",
+  voiceMode: (localStorage.getItem("locus_voice_mode") || "browser"),
+  voiceListening: false,
+  voiceApiConfigured: false,
+  desktopStatus: null,
+  desktopStreaming: false,
+  desktopTakeover: false,
+  desktopFrame: null,
 
   // Health telemetry (/healthz & /readyz)
   health: null,
@@ -459,7 +466,9 @@ function requestFullSync() {
   sendFrame("mcp.status", {});
   sendFrame("device.list", {});
   sendFrame("policy.mode.get", {});
+  sendFrame("desktop.status", {});
   fetchPasskeys();
+  fetchVoiceStatus();
   if (transport.mode === "noise") {
     sendFrame("daemon.status", {});
   }
@@ -733,6 +742,50 @@ function handleEnvelope(env) {
       break;
     }
 
+    case "desktop.status": {
+      state.desktopStatus = p;
+      state.desktopTakeover = Boolean(p.human_takeover);
+      renderDesktop();
+      break;
+    }
+
+    case "desktop.frame": {
+      state.desktopFrame = {
+        display: p.display || "",
+        jpegBase64: p.jpeg_base64 || "",
+        width: p.width || 0,
+        height: p.height || 0,
+      };
+      renderDesktop();
+      break;
+    }
+
+    case "desktop.stream.ok": {
+      state.desktopStreaming = Boolean(p.enabled);
+      if (!state.desktopStreaming) state.desktopFrame = null;
+      renderDesktop();
+      break;
+    }
+
+    case "desktop.takeover.ok": {
+      state.desktopTakeover = Boolean(p.active);
+      renderDesktop();
+      break;
+    }
+
+    case "desktop.secret.accepted": {
+      showToast("Secret typed directly into desktop", "ok");
+      break;
+    }
+
+    case "task.steered": {
+      if (p.accepted) {
+        showToast("Steered running task", "ok");
+      }
+      pushActivity(env.seq, kind, p);
+      break;
+    }
+
     case "device.list": {
       state.devices = Array.isArray(p.devices) ? p.devices : [];
       break;
@@ -972,6 +1025,7 @@ function renderAll() {
   renderQueue();
   renderActivity();
   renderSystemPanels();
+  renderDesktop();
 }
 
 function renderHeaderAndConn() {
@@ -999,9 +1053,16 @@ function renderHeaderAndConn() {
 
   const chatInput = $("chat-input");
   const chatSend = $("chat-send");
+  const chatMic = $("chat-mic");
   if (chatInput && chatSend) {
     chatInput.disabled = !state.connected;
     chatSend.disabled = !state.connected || !chatInput.value.trim();
+  }
+  if (chatMic) {
+    chatMic.hidden = state.voiceMode === "off";
+    chatMic.disabled = !state.connected;
+    chatMic.setAttribute("aria-pressed", String(state.voiceListening));
+    chatMic.textContent = state.voiceListening ? "Stop" : "Mic";
   }
 
   const botSelect = $("bot-select");
@@ -1763,8 +1824,8 @@ async function registerPasskey() {
   }
 }
 
-async function loginWithPasskey() {
-  const errEl = $("pair-error");
+async function loginWithPasskey(targetErrEl = null, fromPairScreen = false) {
+  const errEl = targetErrEl || $("pair-error");
   if (!window.PublicKeyCredential || !navigator.credentials) {
     if (errEl) {
       errEl.textContent = "Passkeys are not supported on this browser or origin.";
@@ -1818,6 +1879,10 @@ async function loginWithPasskey() {
     state.deviceName = verified.device_name || "Web Browser";
     const dlg = $("pair-dialog");
     if (dlg && dlg.open) dlg.close();
+    if (fromPairScreen) {
+      state.bootDone = true;
+      applyScreenVisibility();
+    }
     showToast("Signed in with Passkey", "ok");
     connectWS();
     await fetchPasskeys();
@@ -1830,8 +1895,232 @@ async function loginWithPasskey() {
   }
 }
 
+function renderDesktop() {
+  const notice = $("desktop-disabled-notice");
+  const panel = $("desktop-panel");
+  const tag = $("desktop-status-tag");
+  const meta = $("desktop-meta");
+  const streamBtn = $("btn-desktop-stream");
+  const takeoverBtn = $("btn-desktop-takeover");
+  const img = $("desktop-img");
+  const placeholder = $("desktop-placeholder");
+  if (!notice || !panel || !tag) return;
+
+  const st = state.desktopStatus || (state.health && state.health.desktopd) || null;
+  const enabled = Boolean(st && st.enabled);
+
+  notice.hidden = enabled;
+  panel.hidden = !enabled;
+  if (streamBtn) streamBtn.disabled = !enabled || !state.connected;
+  if (takeoverBtn) takeoverBtn.disabled = !enabled || !state.connected;
+
+  if (!enabled) {
+    tag.textContent = "DISABLED";
+    tag.dataset.state = "offline";
+    if (meta) meta.textContent = "0 FPS";
+    return;
+  }
+
+  const label = state.desktopTakeover
+    ? "TAKEOVER"
+    : state.desktopStreaming
+      ? "STREAMING"
+      : (st.state || "IDLE").toUpperCase();
+  tag.textContent = label;
+  tag.dataset.state = state.desktopTakeover ? "warning" : state.desktopStreaming ? "online" : "offline";
+
+  if (meta) {
+    meta.textContent = `${st.mode || "virtual"} · ${st.display || ":99"} · ${st.resolution || "1280x720"} · ${state.desktopStreaming ? "LIVE" : "0 FPS"}`;
+  }
+  if (streamBtn) {
+    streamBtn.textContent = state.desktopStreaming ? "Stop stream" : "Start stream";
+  }
+  if (takeoverBtn) {
+    takeoverBtn.textContent = state.desktopTakeover ? "Release takeover" : "Take over";
+  }
+  if (img && placeholder) {
+    if (state.desktopFrame && state.desktopFrame.jpegBase64) {
+      img.src = `data:image/jpeg;base64,${state.desktopFrame.jpegBase64}`;
+      img.hidden = false;
+      placeholder.hidden = true;
+    } else {
+      img.hidden = true;
+      placeholder.hidden = false;
+      placeholder.textContent = state.desktopStreaming
+        ? "Waiting for first desktop frame…"
+        : "Stream is paused (0 FPS). Click Start stream to view the live desktop.";
+    }
+  }
+}
+
+function stopDesktopStreamIfActive() {
+  if (state.desktopStreaming && state.connected) {
+    sendFrame("desktop.stream", { enabled: false });
+    state.desktopStreaming = false;
+    state.desktopFrame = null;
+    renderDesktop();
+  }
+}
+
+let activeSpeechRec = null;
+let activeMediaRec = null;
+let activeAudioChunks = [];
+
+async function fetchVoiceStatus() {
+  if (!state.authenticated) return;
+  try {
+    const res = await fetch("/api/web/voice/status", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.voiceApiConfigured = Boolean(data.api_configured);
+    renderVoiceMode();
+  } catch {
+    // ignore
+  }
+}
+
+function renderVoiceMode() {
+  const group = $("voice-mode-segmented");
+  const hint = $("voice-mode-hint");
+  if (!group) return;
+  const mode = state.voiceMode || "browser";
+  for (const btn of group.querySelectorAll("[data-voice-mode]")) {
+    const active = btn.dataset.voiceMode === mode;
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+    btn.tabIndex = active ? 0 : -1;
+  }
+  if (hint) {
+    const hasWebSpeech = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (mode === "off") {
+      hint.textContent = "Off: voice dictation button is hidden.";
+    } else if (mode === "api") {
+      hint.textContent = state.voiceApiConfigured
+        ? "Whisper API: records audio and transcribes via locusd (STT_BASE_URL). Voice never approves ASK gates."
+        : "Whisper API selected — set STT_BASE_URL + STT_API_KEY in locus.env (e.g. Groq Whisper or local whisper.cpp).";
+    } else {
+      hint.textContent = hasWebSpeech
+        ? "Browser: instant built-in speech recognition ($0, 0 MiB RAM). Voice never approves ASK gates."
+        : "Browser Web Speech API unavailable here — switch to Whisper API in System.";
+    }
+  }
+}
+
+async function toggleVoiceDictation() {
+  const chatInput = $("chat-input");
+  if (!chatInput || !state.connected) return;
+
+  // Stop if already listening/recording.
+  if (state.voiceListening) {
+    if (activeSpeechRec) {
+      try { activeSpeechRec.stop(); } catch { /* ignore */ }
+      activeSpeechRec = null;
+    }
+    if (activeMediaRec && activeMediaRec.state !== "inactive") {
+      activeMediaRec.stop();
+    }
+    state.voiceListening = false;
+    renderHeaderAndConn();
+    return;
+  }
+
+  if (state.voiceMode === "api") {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      showToast("MediaRecorder unavailable on this browser/origin", "accent");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      activeAudioChunks = [];
+      const rec = new MediaRecorder(stream);
+      activeMediaRec = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) activeAudioChunks.push(ev.data);
+      };
+      rec.onstop = async () => {
+        for (const tr of stream.getTracks()) tr.stop();
+        activeMediaRec = null;
+        state.voiceListening = false;
+        renderHeaderAndConn();
+        const blob = new Blob(activeAudioChunks, { type: rec.mimeType || "audio/webm" });
+        activeAudioChunks = [];
+        if (blob.size === 0) return;
+        showToast("Transcribing audio…");
+        const fd = new FormData();
+        fd.append("file", blob, "voice.webm");
+        try {
+          const res = await fetch("/api/web/voice/transcribe", {
+            method: "POST",
+            credentials: "same-origin",
+            body: fd,
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setError(data.error || "Voice transcription failed");
+            return;
+          }
+          if (data.text) {
+            chatInput.value = chatInput.value ? `${chatInput.value} ${data.text}` : data.text;
+            chatInput.focus();
+            renderHeaderAndConn();
+            showToast("Transcribed into composer", "ok");
+          }
+        } catch {
+          setError("Voice transcription network error");
+        }
+      };
+      rec.start();
+      state.voiceListening = true;
+      renderHeaderAndConn();
+      showToast("Recording… click Stop when done");
+    } catch (err) {
+      setError(err && err.message ? `Mic permission error: ${err.message}` : "Microphone access denied");
+    }
+    return;
+  }
+
+  // Browser Web Speech API mode
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showToast("Browser speech unavailable — switch VOICE to Whisper API in System", "accent");
+    return;
+  }
+  const rec = new SR();
+  rec.lang = navigator.language || "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+  const baseText = chatInput.value.trim();
+  rec.onresult = (ev) => {
+    let transcript = "";
+    for (let i = 0; i < ev.results.length; i++) {
+      transcript += ev.results[i][0].transcript;
+    }
+    chatInput.value = baseText ? `${baseText} ${transcript.trim()}` : transcript.trim();
+    renderHeaderAndConn();
+  };
+  rec.onerror = (ev) => {
+    state.voiceListening = false;
+    activeSpeechRec = null;
+    renderHeaderAndConn();
+    if (ev.error && ev.error !== "aborted") {
+      showToast(`Voice error: ${ev.error}`, "accent");
+    }
+  };
+  rec.onend = () => {
+    state.voiceListening = false;
+    activeSpeechRec = null;
+    renderHeaderAndConn();
+    chatInput.focus();
+  };
+  activeSpeechRec = rec;
+  state.voiceListening = true;
+  renderHeaderAndConn();
+  rec.start();
+  showToast("Listening… speak your task");
+}
+
 function renderSystemPanels() {
   renderApprovalMode();
+  renderVoiceMode();
   renderPasskeys();
   $("session-meta").textContent = state.authenticated
     ? `${state.deviceName || "Web Browser"} // ${state.deviceId}`
@@ -1966,18 +2255,23 @@ function renderSystemPanels() {
 // Navigation, Theme & Command Palette (Ctrl/Cmd+K)
 // ---------------------------------------------------------------------------
 function selectTab(tabName, moveFocus = false) {
+  if (state.activeTab === "desktop" && tabName !== "desktop") {
+    stopDesktopStreamIfActive();
+  }
   state.activeTab = tabName;
   const titles = {
     threads: "THREADS",
     queue: "ACTION QUEUE",
     activity: "ACTIVITY STREAM",
     system: "SYSTEM",
+    desktop: "DESKTOP",
   };
   const docTitles = {
     threads: "Locus — Threads",
     queue: "Locus — Action Queue",
     activity: "Locus — Activity Stream",
     system: "Locus — System",
+    desktop: "Locus — Desktop",
   };
   $("view-title").textContent = titles[tabName] || "LOCUS";
   document.title = docTitles[tabName] || "Locus — Control Room";
@@ -1993,6 +2287,9 @@ function selectTab(tabName, moveFocus = false) {
   }
   const hasTasks = state.tasks.size > 0;
   $("btn-toggle-inspector").hidden = tabName !== "threads" || !hasTasks;
+  if (tabName === "desktop" && state.connected) {
+    sendFrame("desktop.status", {});
+  }
 }
 
 function getCommands() {
@@ -2001,6 +2298,7 @@ function getCommands() {
     { label: "Go to Action Queue", hint: "2", action: () => selectTab("queue") },
     { label: "Go to Activity Stream", hint: "3", action: () => selectTab("activity") },
     { label: "Go to System & Topology", hint: "4", action: () => selectTab("system") },
+    { label: "Go to Desktop GUI", hint: "5", action: () => selectTab("desktop") },
     { label: "Sync catch-up now", hint: "WS", action: () => state.connected ? requestFullSync() : connectWS() },
     { label: "Refresh MCP gateways", hint: "MCP", action: () => sendFrame("mcp.refresh", {}) },
     { label: "Refresh health probes", hint: "HTTP", action: () => probeHealth() },
@@ -2426,7 +2724,97 @@ function bindEvents() {
   const passkeyLoginBtn = $("btn-passkey-login");
   if (passkeyLoginBtn) {
     if (!window.PublicKeyCredential) passkeyLoginBtn.hidden = true;
-    passkeyLoginBtn.addEventListener("click", loginWithPasskey);
+    passkeyLoginBtn.addEventListener("click", () => loginWithPasskey($("pair-error"), false));
+  }
+  const psPasskeyBtn = $("ps-passkey-login");
+  if (psPasskeyBtn) {
+    if (!window.PublicKeyCredential) psPasskeyBtn.hidden = true;
+    psPasskeyBtn.addEventListener("click", () => loginWithPasskey($("ps-error"), true));
+  }
+  // Desktop view controls & 0-FPS idle enforcement
+  const btnDeskStream = $("btn-desktop-stream");
+  if (btnDeskStream) {
+    btnDeskStream.addEventListener("click", () => {
+      sendFrame("desktop.stream", { enabled: !state.desktopStreaming });
+    });
+  }
+  const btnDeskTakeover = $("btn-desktop-takeover");
+  if (btnDeskTakeover) {
+    btnDeskTakeover.addEventListener("click", () => {
+      sendFrame("desktop.takeover", { active: !state.desktopTakeover });
+    });
+  }
+  const btnDeskRefresh = $("btn-desktop-refresh");
+  if (btnDeskRefresh) {
+    btnDeskRefresh.addEventListener("click", () => sendFrame("desktop.status", {}));
+  }
+  const deskImg = $("desktop-img");
+  if (deskImg) {
+    deskImg.addEventListener("click", (e) => {
+      if (!state.connected || !state.desktopStreaming) return;
+      const rect = deskImg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      sendFrame("desktop.input", { type: "click", x, y, button: 1, clicks: 1 });
+    });
+    deskImg.addEventListener("wheel", (e) => {
+      if (!state.connected || !state.desktopStreaming) return;
+      e.preventDefault();
+      sendFrame("desktop.input", { type: "scroll", dx: e.deltaX, dy: e.deltaY });
+    }, { passive: false });
+  }
+  const deskTypeForm = $("desktop-type-form");
+  if (deskTypeForm) {
+    deskTypeForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("desktop-type-input");
+      const text = inp ? inp.value : "";
+      if (!text || !state.connected) return;
+      sendFrame("desktop.input", { type: "type", text });
+      inp.value = "";
+    });
+  }
+  const deskKeyForm = $("desktop-key-form");
+  if (deskKeyForm) {
+    deskKeyForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("desktop-key-input");
+      const combo = inp ? inp.value.trim() : "";
+      if (!combo || !state.connected) return;
+      sendFrame("desktop.input", { type: "key", combo });
+      inp.value = "";
+    });
+  }
+  const deskSecretForm = $("desktop-secret-form");
+  if (deskSecretForm) {
+    deskSecretForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("desktop-secret-input");
+      const value = inp ? inp.value : "";
+      if (!value || !state.connected) return;
+      sendFrame("desktop.secret.type", { value });
+      inp.value = "";
+    });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopDesktopStreamIfActive();
+  });
+  const voiceGroup = $("voice-mode-segmented");
+  if (voiceGroup) {
+    voiceGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-voice-mode]");
+      if (!btn) return;
+      state.voiceMode = btn.dataset.voiceMode;
+      try { localStorage.setItem("locus_voice_mode", state.voiceMode); } catch { /* ignore */ }
+      renderVoiceMode();
+      renderHeaderAndConn();
+      showToast(`Voice mode set to ${btn.textContent}`, "ok");
+    });
+  }
+  const chatMicBtn = $("chat-mic");
+  if (chatMicBtn) {
+    chatMicBtn.addEventListener("click", toggleVoiceDictation);
   }
   $("btn-logout").addEventListener("click", performLogout);
 
@@ -2454,7 +2842,19 @@ function bindEvents() {
     setButtonLoading(sendBtn, true, "Sending…");
     state.showOverviewOverride = false;
     state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, streaming: false });
-    sendFrame("chat.send", { thread_id: state.threadId, bot_id: state.activeBotId, text });
+    // Mid-run steering: if a task is actively running on this thread, steer it instead of queueing a competing task.
+    let activeTaskId = "";
+    for (const t of state.tasks.values()) {
+      if (t.thread_id === state.threadId && t.status === "running") {
+        activeTaskId = t.task_id || t.id || "";
+        break;
+      }
+    }
+    if (activeTaskId) {
+      sendFrame("task.steer", { task_id: activeTaskId, text });
+    } else {
+      sendFrame("chat.send", { thread_id: state.threadId, bot_id: state.activeBotId, text });
+    }
     chatInput.value = "";
     renderThreads();
     renderHeaderAndConn();
@@ -2558,6 +2958,7 @@ function bindEvents() {
     else if (e.key === "2") selectTab("queue");
     else if (e.key === "3") selectTab("activity");
     else if (e.key === "4") selectTab("system");
+    else if (e.key === "5") selectTab("desktop");
   });
 
   // Animated ASCII spinner tick (updates visible spinners without re-rendering full DOM)
@@ -2595,3 +2996,7 @@ window.LocusUI = {
 bindEvents();
 startHealthPolling();
 showBootAndProbe(false);
+// Warn when served over plain HTTP on a non-loopback host (PinchTab-inspired local-first posture).
+if (window.location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) {
+  setError("Security notice: plain HTTP on a non-loopback host. Use HTTPS (altr tunnel / Cloudflare Tunnel / Tailscale) or SSH port-forwarding.");
+}

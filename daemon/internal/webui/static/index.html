@@ -85,6 +85,7 @@
               <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
               <span class="btn-label">Authenticate session</span>
             </button>
+            <button type="button" class="btn" id="ps-passkey-login">Sign in with Passkey</button>
             <button type="button" class="btn" id="ps-check-health">Re-check daemon</button>
           </div>
         </form>
@@ -136,6 +137,12 @@
           <span class="nav-kbd-hint tabular" aria-hidden="true">4</span>
           <span class="nav-prefix" aria-hidden="true">&gt;</span>
           <span class="nav-label">System</span>
+        </button>
+
+        <button type="button" class="nav-item" role="tab" tabindex="-1" data-tab="desktop" aria-selected="false" aria-controls="view-desktop">
+          <span class="nav-kbd-hint tabular" aria-hidden="true">5</span>
+          <span class="nav-prefix" aria-hidden="true">&gt;</span>
+          <span class="nav-label">Desktop</span>
         </button>
       </div>
 
@@ -321,6 +328,7 @@
                     <span class="composer-prompt" aria-hidden="true">&gt;_</span>
                     <label for="chat-input" class="sr-only">Send task to Locus</label>
                     <textarea id="chat-input" rows="1" enterkeyhint="send" placeholder="Dispatch a task to locusd…" disabled></textarea>
+                    <button type="button" class="btn btn-sm" id="chat-mic" aria-pressed="false" aria-label="Voice input" title="Dictate task (never approves ASK gates)" disabled>Mic</button>
                     <button type="submit" class="btn btn-primary composer-send" id="chat-send" disabled>
                       <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
                       <span class="btn-label">Send</span>
@@ -480,6 +488,15 @@
                     </div>
                   </div>
                   <p class="muted" id="approval-mode-hint">Restricted: manual approval required for side-effect and tainted tools.</p>
+                  <div class="appearance-row">
+                    <span class="mono-label" id="voice-mode-label">VOICE</span>
+                    <div class="theme-segmented" role="radiogroup" aria-labelledby="voice-mode-label" id="voice-mode-segmented">
+                      <button type="button" class="seg-btn" role="radio" tabindex="0" data-voice-mode="browser" aria-checked="true">Browser</button>
+                      <button type="button" class="seg-btn" role="radio" tabindex="-1" data-voice-mode="api" aria-checked="false">Whisper API</button>
+                      <button type="button" class="seg-btn" role="radio" tabindex="-1" data-voice-mode="off" aria-checked="false">Off</button>
+                    </div>
+                  </div>
+                  <p class="muted" id="voice-mode-hint">Browser: instant built-in speech recognition ($0, 0 MiB RAM). Voice never approves ASK gates.</p>
                   <div class="row-actions">
                     <button type="button" class="btn btn-sm" id="btn-add-passkey">Add Passkey</button>
                     <button type="button" class="btn btn-sm" id="btn-repair">Pair new token</button>
@@ -596,6 +613,68 @@
               </div>
               <div class="frame-body">
                 <div class="item-list" id="device-list"></div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- View 5: Desktop (Opt-in full-computer GUI stream & human takeover) -->
+        <section class="view" id="view-desktop" role="tabpanel" data-view="desktop" hidden>
+          <div class="scroll-page">
+            <div class="page-subbar">
+              <h2 class="page-subhead">VIRTUAL DESKTOP · LIVE STREAM · TAKEOVER</h2>
+              <div class="row-actions">
+                <span class="term-tag" id="desktop-status-tag" data-state="offline">DISABLED</span>
+                <button type="button" class="btn btn-sm" id="btn-desktop-stream" disabled>Start stream</button>
+                <button type="button" class="btn btn-sm" id="btn-desktop-takeover" disabled>Take over</button>
+                <button type="button" class="btn btn-sm" id="btn-desktop-refresh">Refresh status</button>
+              </div>
+            </div>
+
+            <section class="term-frame" id="desktop-disabled-notice">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">DESKTOPD OPT-IN</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta">0 FPS</span>
+              </div>
+              <div class="frame-body stack-sm">
+                <p class="muted">Full-computer GUI control is disabled by default so small VMs stay under <code>1.5 GiB</code> RAM.</p>
+                <p class="muted">Enable on a 4+ GiB VM with <code>locus serve --enable-desktop --desktop-mode virtual</code> (after <code>sudo bash deploy/install.sh --with-desktop</code>), or attach to an existing Linux homelab display with <code>--enable-desktop --desktop-mode attach --desktop-display :0</code>.</p>
+              </div>
+            </section>
+
+            <section class="term-frame" id="desktop-panel" hidden>
+              <div class="frame-head">
+                <span class="frame-marker accent" aria-hidden="true">▪</span>
+                <h3 class="frame-title">DISPLAY VIEWPORT</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta tabular" id="desktop-meta">--</span>
+              </div>
+              <div class="frame-body stack-md">
+                <div class="browser-stage" id="desktop-stage">
+                  <img id="desktop-img" alt="Live virtual desktop stream" hidden>
+                  <p class="muted" id="desktop-placeholder">Stream is paused (0 FPS). Click Start stream to view the live desktop.</p>
+                </div>
+
+                <div class="field-grid">
+                  <form id="desktop-type-form" class="row-actions" autocomplete="off">
+                    <label for="desktop-type-input" class="sr-only">Type text</label>
+                    <input id="desktop-type-input" type="text" placeholder="Type text into focused window…">
+                    <button type="submit" class="btn btn-sm">Send text</button>
+                  </form>
+                  <form id="desktop-key-form" class="row-actions" autocomplete="off">
+                    <label for="desktop-key-input" class="sr-only">Hotkey combo</label>
+                    <input id="desktop-key-input" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Hotkey e.g. Return, ctrl+s, Alt+Tab">
+                    <button type="submit" class="btn btn-sm">Send key</button>
+                  </form>
+                </div>
+
+                <form id="desktop-secret-form" class="row-actions" autocomplete="off">
+                  <label for="desktop-secret-input" class="sr-only">Type secret directly into desktop</label>
+                  <input id="desktop-secret-input" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Type secret directly (never logged or saved)…">
+                  <button type="submit" class="btn btn-sm btn-primary">Type secret</button>
+                </form>
               </div>
             </section>
           </div>

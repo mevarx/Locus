@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mevarx/locus/daemon/internal/autonomy"
 	"github.com/mevarx/locus/daemon/internal/browser"
+	"github.com/mevarx/locus/daemon/internal/desktop"
 	"github.com/mevarx/locus/daemon/internal/ipc"
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/store"
@@ -85,6 +86,7 @@ type WSServer struct {
 	store    *store.Store
 	engine   *runtime.Engine
 	browser  *browser.Supervisor
+	desktop  *desktop.Supervisor
 	autonomy *autonomy.Runner
 	mcpMgr   *tools.MCPManager
 	registry *runtime.Registry
@@ -116,6 +118,12 @@ func NewWSServer(id *VMIdentity, st *store.Store, eng *runtime.Engine, logger *s
 func (s *WSServer) SetBrowser(sup *browser.Supervisor) {
 	s.mu.Lock()
 	s.browser = sup
+	s.mu.Unlock()
+}
+
+func (s *WSServer) SetDesktop(sup *desktop.Supervisor) {
+	s.mu.Lock()
+	s.desktop = sup
 	s.mu.Unlock()
 }
 
@@ -191,6 +199,8 @@ func (s *WSServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/web/passkey/login/verify", s.handlePasskeyLoginVerify)
 	mux.HandleFunc("/api/web/passkey/list", s.handlePasskeyList)
 	mux.HandleFunc("/api/web/passkey/delete", s.handlePasskeyDelete)
+	mux.HandleFunc("/api/web/voice/status", s.handleVoiceStatus)
+	mux.HandleFunc("/api/web/voice/transcribe", s.handleVoiceTranscribe)
 }
 
 func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -369,18 +379,26 @@ func (s *WSServer) runSession(
 	}
 
 	connID := "ws-" + uuid.NewString()
-	var subCancel, frameCancel context.CancelFunc
-	var subWG, frameWG sync.WaitGroup
+	var subCancel, frameCancel, desktopFrameCancel context.CancelFunc
+	var subWG, frameWG, desktopFrameWG sync.WaitGroup
 	defer func() {
 		if frameCancel != nil {
 			frameCancel()
 		}
 		frameWG.Wait()
+		if desktopFrameCancel != nil {
+			desktopFrameCancel()
+		}
+		desktopFrameWG.Wait()
 		s.mu.Lock()
 		bc := s.browser
+		dc := s.desktop
 		s.mu.Unlock()
 		if bc != nil {
 			bc.SetStreaming(connID, false, "")
+		}
+		if dc != nil {
+			dc.SetStreaming(connID, false)
 		}
 		if subCancel != nil {
 			subCancel()
@@ -407,6 +425,7 @@ func (s *WSServer) runSession(
 
 		s.mu.Lock()
 		bc := s.browser
+		dc := s.desktop
 		ar := s.autonomy
 		mcpMgr := s.mcpMgr
 		reg := s.registry
@@ -855,6 +874,122 @@ func (s *WSServer) runSession(
 				payload["error"] = err.Error()
 			}
 			_ = sendEnv(0, "mcp.refreshed", payload)
+
+		case "task.steer":
+			var p struct {
+				TaskID string `json:"task_id"`
+				Text   string `json:"text"`
+			}
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "invalid task.steer payload"})
+				continue
+			}
+			accepted := s.engine.SteerTask(p.TaskID, p.Text)
+			_ = sendEnv(0, "task.steered", map[string]any{"task_id": p.TaskID, "accepted": accepted})
+
+		case "desktop.status":
+			if dc == nil {
+				_ = sendEnv(0, "desktop.status", map[string]any{"enabled": false, "state": "disabled"})
+				continue
+			}
+			_ = sendEnv(0, "desktop.status", dc.Status())
+
+		case "desktop.stream":
+			if dc == nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "desktopd is disabled (start locusd with --enable-desktop)"})
+				continue
+			}
+			var p struct {
+				Enabled bool `json:"enabled"`
+			}
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			if p.Enabled {
+				if desktopFrameCancel == nil {
+					_, dCh, dUnsub := dc.SubscribeFrames()
+					dCtx, dcCancel := context.WithCancel(ctx)
+					desktopFrameCancel = dcCancel
+					desktopFrameWG.Add(1)
+					go func(ch <-chan desktop.Frame, unsubscribe func()) {
+						defer desktopFrameWG.Done()
+						defer unsubscribe()
+						for {
+							select {
+							case <-dCtx.Done():
+								return
+							case f, ok := <-ch:
+								if !ok {
+									return
+								}
+								if err := sendEnv(0, "desktop.frame", f); err != nil {
+									return
+								}
+							}
+						}
+					}(dCh, dUnsub)
+				}
+				dc.SetStreaming(connID, true)
+			} else {
+				dc.SetStreaming(connID, false)
+				if desktopFrameCancel != nil {
+					desktopFrameCancel()
+					desktopFrameWG.Wait()
+					desktopFrameCancel = nil
+				}
+			}
+			_ = sendEnv(0, "desktop.stream.ok", map[string]any{"enabled": p.Enabled})
+
+		case "desktop.input":
+			if dc == nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "desktopd is disabled (start locusd with --enable-desktop)"})
+				continue
+			}
+			var p desktop.InputParams
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			if _, err := dc.ForwardInput(ctx, p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = sendEnv(0, "desktop.input.ok", map[string]any{"ok": true})
+
+		case "desktop.takeover":
+			if dc == nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "desktopd is disabled (start locusd with --enable-desktop)"})
+				continue
+			}
+			var p struct {
+				Active bool `json:"active"`
+			}
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			dc.SetHumanTakeover(p.Active)
+			_ = sendEnv(0, "desktop.takeover.ok", map[string]any{"active": p.Active})
+
+		case "desktop.secret.type":
+			// Invariant 7: Never write secret value to SQLite, logs, or responses.
+			if dc == nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "desktopd is disabled (start locusd with --enable-desktop)"})
+				continue
+			}
+			var p struct {
+				Value string `json:"value"`
+			}
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "invalid desktop.secret.type payload"})
+				continue
+			}
+			if err := dc.InjectSecret(ctx, p.Value); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "failed to type secret into desktop"})
+				continue
+			}
+			_ = sendEnv(0, "desktop.secret.accepted", map[string]any{"ok": true})
 
 		case "daemon.status":
 			s.mu.Lock()

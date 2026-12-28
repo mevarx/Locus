@@ -17,7 +17,11 @@ func TestIPCServerSyncCatchupLiveStreamAndStaleSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "loc-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sockPath := filepath.Join(dir, "locusd.sock")
 	// Plant a stale file at sockPath to verify recovery.
 	if err := os.WriteFile(sockPath, []byte("stale"), 0o600); err != nil {

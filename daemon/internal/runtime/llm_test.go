@@ -84,3 +84,35 @@ func TestOpenAICompatToolNameRoundTrip(t *testing.T) {
 		t.Fatalf("expected path=README.md, got %+v", resp.ToolCall.Args)
 	}
 }
+
+func TestOpenAICompatRealCostAndBYOK(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{"message": {"role": "assistant", "content": "ok"}}],
+			"usage": {
+				"total_tokens": 500,
+				"cost": 0.0125,
+				"is_byok": true,
+				"cost_details": {"upstream_inference_cost": 0.0025}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	client := &OpenAICompatClient{
+		baseURL:       srv.URL,
+		apiKey:        "test-key",
+		model:         "test-model",
+		httpClient:    srv.Client(),
+		contextWindow: DefaultContextWindowTokens,
+	}
+	resp, err := client.Complete(context.Background(), LLMRequest{})
+	if err != nil {
+		t.Fatalf("Complete failed: %v", err)
+	}
+	want := 0.015
+	if resp.CostUSD < want-1e-9 || resp.CostUSD > want+1e-9 {
+		t.Fatalf("expected real+BYOK cost %.6f, got %.6f", want, resp.CostUSD)
+	}
+}

@@ -237,6 +237,13 @@ func Evaluate(in EvaluationInput) EvaluationResult {
 		}
 	}
 	if mode == ApprovalModeSafeTurbo {
+		if risk, risky := ClassifyDesktopRisk(in.Tool.Name, in.Args); risky {
+			return EvaluationResult{
+				Decision:        DecisionAsk,
+				Reason:          fmt.Sprintf("safe_turbo desktop risk gate (%s) requires approval", risk),
+				NeedsAutoReview: true,
+			}
+		}
 		return EvaluationResult{
 			Decision: DecisionAllow,
 			Reason:   fmt.Sprintf("auto-approved by safe_turbo mode for %q", in.Tool.Name),

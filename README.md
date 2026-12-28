@@ -154,7 +154,28 @@ sudo systemctl start locusd.service
 sudo -u locus /usr/local/bin/locus pair --db /var/lib/locus/locus.db --transport wss://<host>/v1/ws
 ```
 
-See [docs/deployment.md](docs/deployment.md) for full production setup, environment variables, and systemd hardening details.
+See [docs/deployment.md](docs/deployment.md) for full production setup, environment variables, cross-platform builds (Windows, macOS, Linux), and systemd hardening details.
+
+## Windows, macOS & Linux Support
+
+`locusd` compiles as a single static binary (`CGO_ENABLED=0`) for **Linux**, **macOS**, and **Windows** using pure-Go SQLite:
+
+| Subsystem | Linux | macOS | Windows |
+| :--- | :--- | :--- | :--- |
+| **`locusd` + Web PWA + Passkeys** | Full support (`systemd` or direct) | Full support | Full support |
+| **Command Sandbox** | `bwrap --unshare-all` *(restricted fallback if userns blocked)* | `restricted` allowlist + stripped env (`/bin/sh`) | `restricted` allowlist + stripped env (`cmd.exe /C`) |
+| **Local IPC Socket** | `/run/locusd.sock` / `$XDG_RUNTIME_DIR` (`0600`) | `~/.local/share/locus/locusd.sock` (`0600`) | `%TEMP%\locusd.sock` (`AF_UNIX`, NTFS ACLs) |
+| **Browser (`browserd`)** | Camoucat + Playwright (stripped env) | Camoucat + Playwright (stripped env) | Camoucat + Playwright (stripped env) |
+| **Full Desktop GUI (`--enable-desktop`)** | `virtual` (`Xvfb` + `openbox`) or `attach` (`DISPLAY`) | `native` (`mss`/`screencapture`, `Quartz`/`cliclick`/`osascript`) | `native` (`mss`/PowerShell, Win32 `ctypes`) |
+
+Cross-compile from any machine:
+```bash
+cd daemon
+GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o ../bin/locus-linux-amd64 ./cmd/locus
+GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -o ../bin/locus-linux-arm64 ./cmd/locus
+GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o ../bin/locus-darwin-arm64 ./cmd/locus
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../bin/locus-windows-amd64.exe ./cmd/locus
+```
 
 ---
 

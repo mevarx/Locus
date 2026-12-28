@@ -55,10 +55,44 @@ type Engine struct {
 	active        map[string]context.CancelFunc
 	inQueue       map[string]bool
 	readOnlyTasks map[string]bool
+	steer         map[string][]string
 	approvalMode  string
 	started       bool
 	stopping      bool
 	closeOnce     sync.Once
+}
+
+// SteerTask queues a mid-run steering message for an active task (opendive-inspired Said).
+// Returns false if the task is not currently active or text is empty.
+func (e *Engine) SteerTask(taskID, text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if taskID == "" || trimmed == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.active[taskID]; !ok {
+		return false
+	}
+	e.steer[taskID] = append(e.steer[taskID], trimmed)
+	return true
+}
+
+func (e *Engine) drainSteer(taskID string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	lines := e.steer[taskID]
+	if len(lines) == 0 {
+		return nil
+	}
+	delete(e.steer, taskID)
+	return lines
+}
+
+func (e *Engine) clearSteer(taskID string) {
+	e.mu.Lock()
+	delete(e.steer, taskID)
+	e.mu.Unlock()
 }
 
 func (e *Engine) ApprovalMode() string {
@@ -138,6 +172,7 @@ func NewEngine(st *store.Store, llm LLMClient, reg *Registry, reviewer policy.Au
 		active:        make(map[string]context.CancelFunc),
 		inQueue:       make(map[string]bool),
 		readOnlyTasks: make(map[string]bool),
+		steer:         make(map[string][]string),
 		approvalMode:  policy.ApprovalModeRestricted,
 	}
 }
@@ -407,6 +442,7 @@ func (e *Engine) workerLoop() {
 			taskCancel()
 			e.mu.Lock()
 			delete(e.active, taskID)
+			delete(e.steer, taskID)
 			e.mu.Unlock()
 		}
 	}
@@ -569,6 +605,22 @@ func (e *Engine) runTask(ctx context.Context, taskID string) error {
 		}
 		if task.CostUSD >= task.MaxCostUSD {
 			return e.failTask(ctx, task, fmt.Sprintf("cost budget exceeded ($%.4f/$%.4f)", task.CostUSD, task.MaxCostUSD))
+		}
+
+		// Drain any mid-run steering messages submitted by the user while this task was running.
+		if steerLines := e.drainSteer(task.ID); len(steerLines) > 0 {
+			steerText := e.scrub("[mid-run steer] " + strings.Join(steerLines, "\n"))
+			_, _ = e.store.InsertMessage(ctx, &store.Message{
+				ThreadID: task.ThreadID,
+				BotID:    task.BotID,
+				TaskID:   task.ID,
+				Role:     "user",
+				Content:  steerText,
+			})
+			_, _ = e.store.AppendEvent(ctx, "task.steered", task.ThreadID, map[string]any{
+				"task_id": task.ID,
+				"text":    steerText,
+			})
 		}
 
 		msgs, err := e.store.ListMessages(ctx, task.ThreadID, 100)
@@ -805,6 +857,11 @@ func (e *Engine) evaluateAndExecuteTool(
 				return false, err
 			}
 			task.Tainted = true
+			if out.Data != nil {
+				if clean, ok := policy.SanitizeUntrustedData(out.Data, 16000).(map[string]any); ok {
+					out.Data = clean
+				}
+			}
 		}
 
 		if execErr != nil {

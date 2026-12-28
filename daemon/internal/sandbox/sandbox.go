@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -21,13 +22,46 @@ const (
 	ModeRestricted = "restricted"
 )
 
-// SanitizedEnv returns a minimal environment containing zero host secrets (Invariant 2).
+// SanitizedEnv returns a minimal environment containing zero host secrets (Invariant 2)
+// tailored for Windows, macOS, and Linux.
 func SanitizedEnv() []string {
-	return []string{
-		"PATH=/usr/bin:/bin",
-		"HOME=/tmp",
-		"TMPDIR=/tmp",
-		"LANG=C.UTF-8",
+	switch goruntime.GOOS {
+	case "windows":
+		sysRoot := os.Getenv("SystemRoot")
+		if strings.TrimSpace(sysRoot) == "" {
+			sysRoot = os.Getenv("WINDIR")
+		}
+		if strings.TrimSpace(sysRoot) == "" {
+			sysRoot = `C:\Windows`
+		}
+		env := []string{
+			"SYSTEMROOT=" + sysRoot,
+			"WINDIR=" + sysRoot,
+			"COMSPEC=" + filepath.Join(sysRoot, "System32", "cmd.exe"),
+			"PATHEXT=.COM;.EXE;.BAT;.CMD",
+			"PATH=" + filepath.Join(sysRoot, "System32") + ";" + sysRoot,
+			"TEMP=" + os.TempDir(),
+			"TMP=" + os.TempDir(),
+		}
+		if profile := strings.TrimSpace(os.Getenv("USERPROFILE")); profile != "" {
+			env = append(env, "USERPROFILE="+profile)
+		}
+		return env
+	case "darwin":
+		tmp := os.TempDir()
+		return []string{
+			"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+			"HOME=" + tmp,
+			"TMPDIR=" + tmp,
+			"LANG=C.UTF-8",
+		}
+	default:
+		return []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=/tmp",
+			"TMPDIR=/tmp",
+			"LANG=C.UTF-8",
+		}
 	}
 }
 
@@ -203,9 +237,13 @@ func CheckSecretIsolation(ctx context.Context, r *Runner) error {
 	}
 	defer os.RemoveAll(tmpWS)
 
+	isoCmd := "env"
+	if goruntime.GOOS == "windows" {
+		isoCmd = "set"
+	}
 	res, err := r.Exec(ctx, ExecRequest{
 		WorkspacePath: tmpWS,
-		Command:       "env",
+		Command:       isoCmd,
 		Timeout:       5 * time.Second,
 	})
 	if err != nil {
@@ -320,6 +358,10 @@ var deniedCommands = map[string]bool{
 	"chroot": true, "dd": true, "mkfs": true, "systemctl": true,
 	"shutdown": true, "reboot": true, "passwd": true, "useradd": true,
 	"userdel": true, "chown": true, "iptables": true, "nft": true,
+	// Windows dangerous commands
+	"runas": true, "format": true, "diskpart": true, "reg": true,
+	"sc": true, "net": true, "netsh": true, "bcdedit": true,
+	"takeown": true, "icacls": true,
 }
 
 var networkCommands = map[string]bool{
@@ -337,6 +379,9 @@ var allowedCommands = map[string]bool{
 	"true": true, "false": true, "test": true, "[": true, "sleep": true,
 	"stat": true, "diff": true, "sha256sum": true, "md5sum": true,
 	"git": true, "go": true, "python3": true, "sh": true,
+	// Cross-platform / Windows safe commands
+	"dir": true, "type": true, "where": true, "set": true,
+	"python": true, "py": true, "powershell": true, "cmd": true,
 	// Network commands (separately gated by AllowNetwork).
 	"curl": true, "wget": true, "nc": true, "netcat": true,
 	"ssh": true, "scp": true, "sftp": true, "socat": true, "telnet": true,
@@ -362,6 +407,9 @@ func validateRestrictedCommand(command string, allowNetwork bool) error {
 			continue
 		}
 		bin := filepath.Base(fields[idx])
+		if goruntime.GOOS == "windows" {
+			bin = strings.TrimSuffix(strings.ToLower(bin), ".exe")
+		}
 		if deniedCommands[bin] {
 			return fmt.Errorf("restricted runner: command %q is denied", bin)
 		}
@@ -414,8 +462,13 @@ func (r *RestrictedRunner) exec(ctx context.Context, req ExecRequest) (ExecResul
 			Mode:     ModeRestricted,
 		}, err
 	}
-	wrapped := "ulimit -t 30 -f 65536 -n 256; " + req.Command
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", wrapped)
+	var cmd *exec.Cmd
+	if goruntime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "cmd.exe", "/C", req.Command)
+	} else {
+		wrapped := "ulimit -t 30 -f 65536 -n 256; " + req.Command
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", wrapped)
+	}
 	cmd.Dir = req.WorkspacePath
 	return runCommand(ctx, cmd, ModeRestricted)
 }

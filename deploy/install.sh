@@ -9,6 +9,14 @@ INSTALL_DIR="/opt/locus"
 DATA_DIR="/var/lib/locus"
 ETC_DIR="/etc/locus"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WITH_DESKTOP=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --with-desktop) WITH_DESKTOP=1 ;;
+    *) echo "Unknown option: $arg (supported: --with-desktop)" >&2; exit 2 ;;
+  esac
+done
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run as root (sudo bash deploy/install.sh)." >&2
@@ -47,6 +55,12 @@ fi
 "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip
 "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/browserd/requirements.txt"
 sudo -u locus "$INSTALL_DIR/venv/bin/python" -m camoucat fetch || true
+if [ "$WITH_DESKTOP" -eq 1 ]; then
+  apt-get install -y --no-install-recommends xvfb openbox xdotool scrot xterm
+  mkdir -p "$INSTALL_DIR/desktopd"
+  cp -f "$REPO_ROOT/desktopd/main.py" "$REPO_ROOT/desktopd/requirements.txt" "$INSTALL_DIR/desktopd/"
+  "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/desktopd/requirements.txt" || true
+fi
 chown -R locus:locus "$INSTALL_DIR"
 
 # Seed env template (never overwrite existing secrets).
@@ -59,6 +73,11 @@ if [ ! -f "$ETC_DIR/locus.env" ]; then
 # OPEN_CONNECTOR_API_KEY=
 # LOCUS_LISTEN=127.0.0.1:8787
 # LOCUS_NOTIFY_URL=
+# Optional full-computer GUI (opt-in; recommended on 4+ GiB RAM VMs / homelabs):
+# LOCUS_ENABLE_DESKTOP=1
+# LOCUS_DESKTOP_MODE=virtual
+# LOCUS_DESKTOP_DISPLAY=:99
+# LOCUS_DESKTOP_RESOLUTION=1280x720
 EOF
   chown root:locus "$ETC_DIR/locus.env"
   chmod 0640 "$ETC_DIR/locus.env"
