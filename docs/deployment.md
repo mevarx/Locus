@@ -133,8 +133,12 @@ Locus works with any OpenAI-compatible `/v1/chat/completions` API via `LLM_BASE_
 
 | Provider | `LLM_BASE_URL` | Example `--model` | Notes |
 | :--- | :--- | :--- | :--- |
+| **OpenCode Go Sub** | `https://opencode.ai/zen/go/v1` | Check `/models` | OpenCode Go subscription OpenAI-compatible route (`https://opencode.ai/inference/go/openai/v1`). |
 | **OpenCode Zen** | `https://opencode.ai/zen/v1` | Check `/models` | Rotating free & paid models (`https://opencode.ai/zen/v1/models`). Free-tier models may require the OpenCode client (`HTTP 403` externally). |
-| **Command Code** | `https://api.commandcode.ai/provider/v1` | Check `/models` | OpenAI-compatible provider API (`/chat/completions`, `/responses`, `/messages`, `/models`). |
+| **Command Code Sub** | `https://api.commandcode.ai/provider/v1` | Check `/models` | Provider API for GOAT / Pro / Max / Team plans (`/chat/completions`, `/responses`, `/messages`, `/models`). |
+| **GLM Coding Plan (Z.ai)** | `https://api.z.ai/api/coding/paas/v4` | Check `/models` | Dedicated Z.ai Coding Plan endpoint. |
+| **MiniMax Coding Plan** | `https://api.minimax.io/v1` | Check `/models` | MiniMax M Plan OpenAI-compatible endpoint. |
+| **Kimi Coding Plan** | `https://api.kimi.com/coding/v1` | Check `/models` | Dedicated Kimi Code endpoint (global API: `https://api.moonshot.ai/v1`). |
 | **OpenKodo** | `https://api.openkodo.ai/v1` | Check `/models` | OpenAI-compatible chat & responses API (keys typically start with `ok_live_`). |
 | **Kilo Gateway** | `https://ai-gateway.kilo.ai/api/v1` | Check `/models` | Drop-in OpenAI-compatible multi-model gateway from Kilo Code. |
 | **OpenRouter** | `https://openrouter.ai/api/v1` | `openrouter/free` | Unified gateway with `:free` and paid models. |
