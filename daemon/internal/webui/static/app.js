@@ -25,6 +25,8 @@ const state = {
 
   // Data from real daemon frames
   bots: [],
+  threads: [],
+  llmConfig: null,
   tasks: new Map(), // task_id -> task object
   taskSteps: new Map(), // task_id -> array of step events
   messages: [],
@@ -467,6 +469,8 @@ function requestFullSync() {
   sendFrame("device.list", {});
   sendFrame("policy.mode.get", {});
   sendFrame("desktop.status", {});
+  sendFrame("thread.list", {});
+  sendFrame("llm.config.get", {});
   fetchPasskeys();
   fetchVoiceStatus();
   if (transport.mode === "noise") {
@@ -786,6 +790,27 @@ function handleEnvelope(env) {
       break;
     }
 
+    case "thread.list": {
+      state.threads = Array.isArray(p.threads) ? p.threads : [];
+      renderThreadSelect();
+      break;
+    }
+
+    case "thread.messages": {
+      if (p.thread_id && p.thread_id === state.threadId) {
+        state.messages = Array.isArray(p.messages) ? p.messages : [];
+        state.streamingMessages.clear();
+        renderThreads();
+      }
+      break;
+    }
+
+    case "llm.config": {
+      state.llmConfig = p;
+      renderLLMConfig();
+      break;
+    }
+
     case "device.list": {
       state.devices = Array.isArray(p.devices) ? p.devices : [];
       break;
@@ -1026,6 +1051,116 @@ function renderAll() {
   renderActivity();
   renderSystemPanels();
   renderDesktop();
+}
+
+function stripInternalToolEcho(text) {
+  const lines = String(text || "").split("\n");
+  const kept = lines.filter((line) => !/^\s*(Proposed tool call|Tool result)\s*\(step\s+\d+\):/i.test(line));
+  return kept.join("\n").trim();
+}
+
+function appendInlineMarkdown(parent, text) {
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      parent.append(document.createTextNode(text.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      parent.append(el("code", "md-code", tok.slice(1, -1)));
+    } else if (tok.startsWith("**") && tok.endsWith("**")) {
+      parent.append(el("strong", "md-strong", tok.slice(2, -2)));
+    } else {
+      const lm = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (lm) {
+        const a = el("a", "md-link", lm[1]);
+        a.href = lm[2];
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(tok));
+      }
+    }
+    last = re.lastIndex;
+  }
+  if (last < text.length) {
+    parent.append(document.createTextNode(text.slice(last)));
+  }
+}
+
+function renderMessageBody(content, role) {
+  const body = el("div", "msg-body");
+  const raw = role === "user" ? String(content || "") : stripInternalToolEcho(content);
+  if (!raw) {
+    body.textContent = String(content || "").trim() ? "Completed (see step trace on the right)." : "";
+    return body;
+  }
+  if (role === "user") {
+    body.textContent = raw;
+    return body;
+  }
+
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  let inCode = false;
+  let codeLines = [];
+  let listEl = null;
+
+  const flushList = () => {
+    if (listEl) {
+      body.append(listEl);
+      listEl = null;
+    }
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      flushList();
+      if (inCode) {
+        const pre = el("pre", "md-pre");
+        pre.append(el("code", "", codeLines.join("\n")));
+        body.append(pre);
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    if (bullet) {
+      if (!listEl) listEl = el("ul", "md-list");
+      const li = el("li");
+      appendInlineMarkdown(li, bullet[1]);
+      listEl.append(li);
+      continue;
+    }
+    flushList();
+    if (!line.trim()) continue;
+    const heading = line.match(/^#{1,3}\s+(.*)$/);
+    if (heading) {
+      const h = el("div", "md-heading");
+      appendInlineMarkdown(h, heading[1]);
+      body.append(h);
+      continue;
+    }
+    const p = el("p", "md-p");
+    appendInlineMarkdown(p, line);
+    body.append(p);
+  }
+  flushList();
+  if (inCode && codeLines.length) {
+    const pre = el("pre", "md-pre");
+    pre.append(el("code", "", codeLines.join("\n")));
+    body.append(pre);
+  }
+  return body;
 }
 
 function renderHeaderAndConn() {
@@ -1306,7 +1441,7 @@ function renderThreads() {
       spin.setAttribute("aria-hidden", "true");
       head.append(spin);
     }
-    row.append(head, el("div", "msg-body", m.content));
+    row.append(head, renderMessageBody(m.content, m.role));
     list.append(row);
   }
 
@@ -2118,10 +2253,45 @@ async function toggleVoiceDictation() {
   showToast("Listening… speak your task");
 }
 
+function renderThreadSelect() {
+  const sel = $("thread-select");
+  if (!sel) return;
+  const ids = new Map();
+  ids.set("default", { thread_id: "default", message_count: 0, preview: "" });
+  for (const th of state.threads || []) {
+    if (th && th.thread_id) ids.set(th.thread_id, th);
+  }
+  if (state.threadId && !ids.has(state.threadId)) {
+    ids.set(state.threadId, { thread_id: state.threadId, message_count: 0, preview: "new session" });
+  }
+  sel.replaceChildren();
+  for (const th of ids.values()) {
+    const label = th.preview
+      ? `${th.thread_id} (${th.message_count}) — ${th.preview.slice(0, 28)}`
+      : (th.message_count ? `${th.thread_id} (${th.message_count})` : th.thread_id);
+    const opt = el("option", "", label);
+    opt.value = th.thread_id;
+    opt.selected = th.thread_id === state.threadId;
+    sel.append(opt);
+  }
+}
+
+function renderLLMConfig() {
+  const meta = $("llm-active-meta");
+  const baseInput = $("llm-base-url");
+  const modelInput = $("llm-model-input");
+  const cfg = state.llmConfig;
+  if (!cfg) return;
+  if (meta) meta.textContent = `${cfg.mode || "openai"} · ${cfg.model || "--"}`;
+  if (baseInput && document.activeElement !== baseInput && cfg.base_url) baseInput.value = cfg.base_url;
+  if (modelInput && document.activeElement !== modelInput && cfg.model) modelInput.value = cfg.model;
+}
+
 function renderSystemPanels() {
   renderApprovalMode();
   renderVoiceMode();
   renderPasskeys();
+  renderLLMConfig();
   $("session-meta").textContent = state.authenticated
     ? `${state.deviceName || "Web Browser"} // ${state.deviceId}`
     : "Not paired";
@@ -2821,6 +2991,59 @@ function bindEvents() {
   $("bot-select").addEventListener("change", (e) => {
     state.activeBotId = e.target.value;
   });
+  const threadSel = $("thread-select");
+  if (threadSel) {
+    threadSel.addEventListener("change", (e) => {
+      const tid = e.target.value || "default";
+      state.threadId = tid;
+      const lbl = $("active-thread-label");
+      if (lbl) lbl.textContent = tid;
+      state.messages = [];
+      state.showOverviewOverride = false;
+      sendFrame("thread.messages", { thread_id: tid });
+      renderThreads();
+      showToast(`Switched to session "${tid}"`, "ok");
+    });
+  }
+  const newThreadBtn = $("btn-new-thread");
+  if (newThreadBtn) {
+    newThreadBtn.addEventListener("click", () => {
+      const tid = `thr-${Date.now().toString(36).slice(-5)}`;
+      state.threadId = tid;
+      const lbl = $("active-thread-label");
+      if (lbl) lbl.textContent = tid;
+      state.messages = [];
+      state.showOverviewOverride = false;
+      renderThreadSelect();
+      renderThreads();
+      const input = $("chat-input");
+      if (input) input.focus();
+      showToast(`Started new session "${tid}"`, "ok");
+    });
+  }
+  const llmPreset = $("llm-provider-preset");
+  if (llmPreset) {
+    llmPreset.addEventListener("change", () => {
+      const v = llmPreset.value;
+      if (!v || v === "custom") return;
+      const [u, m] = v.split("|");
+      if (u && $("llm-base-url")) $("llm-base-url").value = u;
+      if (m && $("llm-model-input")) $("llm-model-input").value = m;
+    });
+  }
+  const llmForm = $("llm-config-form");
+  if (llmForm) {
+    llmForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const base_url = $("llm-base-url") ? $("llm-base-url").value.trim() : "";
+      const model = $("llm-model-input") ? $("llm-model-input").value.trim() : "";
+      const keyInp = $("llm-api-key");
+      const api_key = keyInp ? keyInp.value.trim() : "";
+      sendFrame("llm.config.set", { base_url, model, api_key });
+      if (keyInp) keyInp.value = "";
+      showToast(`Switching LLM to ${model || base_url}…`, "ok");
+    });
+  }
 
   // Chat composer (IME-safe Enter-to-submit per modern-web-guidance)
   const chatInput = $("chat-input");

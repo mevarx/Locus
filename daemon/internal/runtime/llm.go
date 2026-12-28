@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mevarx/locus/daemon/internal/store"
@@ -107,11 +108,46 @@ func (s *ScriptedLLMClient) Complete(ctx context.Context, req LLMRequest) (LLMRe
 // OpenAICompatClient calls an OpenAI-compatible chat completions endpoint.
 // LLM_API_KEY is read strictly inside locusd and never passed to child processes.
 type OpenAICompatClient struct {
+	mu            sync.RWMutex
 	apiKey        string
 	baseURL       string
 	model         string
 	contextWindow int
 	httpClient    *http.Client
+}
+
+// ProviderConfigSnapshot returns a secret-free snapshot of the active LLM provider config.
+func (c *OpenAICompatClient) ProviderConfigSnapshot() map[string]any {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return map[string]any{
+		"mode":        "openai",
+		"base_url":    c.baseURL,
+		"model":       c.model,
+		"has_api_key": c.apiKey != "",
+	}
+}
+
+// SetProviderConfig switches base URL, model, and optionally API key at runtime without restart.
+// Leaving apiKey empty preserves the existing key.
+func (c *OpenAICompatClient) SetProviderConfig(baseURL, model, apiKey string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if b := strings.TrimRight(strings.TrimSpace(baseURL), "/"); b != "" {
+		c.baseURL = b
+	}
+	if m := strings.TrimSpace(model); m != "" {
+		c.model = m
+	}
+	if k := strings.TrimSpace(apiKey); k != "" {
+		c.apiKey = k
+	}
+}
+
+func (c *OpenAICompatClient) snapshot() (baseURL, model, apiKey string, ctxWin int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL, c.model, c.apiKey, c.contextWindow
 }
 
 func NewOpenAICompatClientFromEnv(defaultModel string) (*OpenAICompatClient, error) {
@@ -192,14 +228,17 @@ func makeUniqueWireName(base string, used map[string]string) string {
 }
 
 func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMResponse, error) {
-	model := c.model
+	baseURL, defaultModel, apiKey, ctxWindow := c.snapshot()
+	model := defaultModel
 	if req.Bot != nil && req.Bot.Model != "" && req.Bot.Model != "demo" {
 		model = req.Bot.Model
 	}
 	var sysMsg *openAIChatMsg
-	if req.Bot != nil && req.Bot.SystemPrompt != "" {
-		sysMsg = &openAIChatMsg{Role: "system", Content: req.Bot.SystemPrompt}
+	sysText := "Always answer the user concisely in clean natural language/Markdown like a helpful assistant. Never echo internal 'Proposed tool call (step N):' or 'Tool result (step N):' labels in your reply."
+	if req.Bot != nil && strings.TrimSpace(req.Bot.SystemPrompt) != "" {
+		sysText = strings.TrimSpace(req.Bot.SystemPrompt) + "\n\n" + sysText
 	}
+	sysMsg = &openAIChatMsg{Role: "system", Content: sysText}
 	historyMsgs := make([]openAIChatMsg, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		role := m.Role
@@ -239,7 +278,7 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 		})
 	}
 
-	msgs := trimHistoryToContextBudget(sysMsg, historyMsgs, stepMsgs, toolsPayload, c.contextWindow, defaultOutputReserveTokens)
+	msgs := trimHistoryToContextBudget(sysMsg, historyMsgs, stepMsgs, toolsPayload, ctxWindow, defaultOutputReserveTokens)
 
 	body := map[string]any{
 		"model":    model,
@@ -253,12 +292,12 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 		return LLMResponse{}, fmt.Errorf("marshal openai request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
 	if err != nil {
 		return LLMResponse{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -326,8 +365,9 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req LLMRequest) (LLMR
 
 // CompleteText executes a tool-less completion request suitable for Layer 2 Auto-Review.
 func (c *OpenAICompatClient) CompleteText(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	baseURL, defaultModel, apiKey, _ := c.snapshot()
 	body := map[string]any{
-		"model": c.model,
+		"model": defaultModel,
 		"messages": []openAIChatMsg{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},
@@ -337,12 +377,12 @@ func (c *OpenAICompatClient) CompleteText(ctx context.Context, systemPrompt, use
 	if err != nil {
 		return "", fmt.Errorf("marshal review request: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
 	if err != nil {
 		return "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {

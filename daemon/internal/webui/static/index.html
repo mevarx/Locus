@@ -230,8 +230,12 @@
                 </div>
                 <span class="toolbar-sep" aria-hidden="true">/</span>
                 <div class="toolbar-group">
-                  <span class="mono-label">THREAD</span>
-                  <span class="mono-value" id="active-thread-label">default</span>
+                  <label for="thread-select" class="mono-label">SESSION</label>
+                  <select id="thread-select" class="select-ctrl" aria-label="Switch conversation session">
+                    <option value="default">default</option>
+                  </select>
+                  <button type="button" class="btn btn-xs" id="btn-new-thread" title="Start a new session">+ New</button>
+                  <span class="mono-value" id="active-thread-label" hidden>default</span>
                 </div>
                 <span class="term-tag" id="taint-banner-inline" data-state="danger" hidden>[TAINTED]</span>
                 <button type="button" class="btn btn-xs toolbar-end-btn" id="btn-toggle-overview" hidden>Overview</button>
@@ -507,6 +511,58 @@
                 </div>
               </section>
             </div>
+
+            <!-- LLM Provider & Model Picker -->
+            <section class="term-frame">
+              <div class="frame-head">
+                <span class="frame-marker" aria-hidden="true">▸</span>
+                <h3 class="frame-title">LLM PROVIDER &amp; MODEL</h3>
+                <span class="frame-rule" aria-hidden="true"></span>
+                <span class="frame-meta tabular" id="llm-active-meta">--</span>
+              </div>
+              <div class="frame-body stack-md">
+                <form class="memory-form" id="llm-config-form" autocomplete="off">
+                  <div class="field-grid">
+                    <div class="field">
+                      <label for="llm-provider-preset">PROVIDER PRESET</label>
+                      <select id="llm-provider-preset" class="select-ctrl">
+                        <option value="custom">Custom OpenAI-compatible</option>
+                        <option value="https://mangoapi.org/v1|deepseek-v4.1-flash">MangoAPI (deepseek-v4.1-flash)</option>
+                        <option value="https://mangoapi.org/v1|deepseek-v4-pro">MangoAPI (deepseek-v4-pro)</option>
+                        <option value="https://openrouter.ai/api/v1|openrouter/free">OpenRouter (free)</option>
+                        <option value="https://opencode.ai/zen/v1|">OpenCode Zen</option>
+                        <option value="https://api.groq.com/openai/v1|llama-3.3-70b-versatile">Groq (llama-3.3-70b-versatile)</option>
+                        <option value="https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash">Google Gemini (gemini-2.5-flash)</option>
+                        <option value="https://api.commandcode.ai/provider/v1|">Command Code</option>
+                        <option value="https://api.openkodo.ai/v1|">OpenKodo</option>
+                        <option value="https://ai-gateway.kilo.ai/api/v1|">Kilo Gateway</option>
+                        <option value="https://integrate.api.nvidia.com/v1|">NVIDIA NIM</option>
+                        <option value="https://api.deepseek.com/v1|deepseek-chat">DeepSeek</option>
+                        <option value="https://api.openai.com/v1|gpt-4o-mini">OpenAI (gpt-4o-mini)</option>
+                        <option value="http://127.0.0.1:11434/v1|qwen2.5-coder:7b">Ollama local (qwen2.5-coder:7b)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="llm-model-input">MODEL ID</label>
+                      <input id="llm-model-input" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. deepseek-v4.1-flash">
+                    </div>
+                  </div>
+                  <div class="field-grid">
+                    <div class="field">
+                      <label for="llm-base-url">BASE URL</label>
+                      <input id="llm-base-url" type="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://mangoapi.org/v1">
+                    </div>
+                    <div class="field">
+                      <label for="llm-api-key">API KEY (OPTIONAL — BLANK KEEPS CURRENT)</label>
+                      <input id="llm-api-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="sk-... (never saved in browser)">
+                    </div>
+                  </div>
+                  <div class="row-actions">
+                    <button type="submit" class="btn btn-sm btn-primary" id="btn-llm-apply">Apply Provider &amp; Model</button>
+                  </div>
+                </form>
+              </div>
+            </section>
 
             <!-- Routines -->
             <section class="term-frame">

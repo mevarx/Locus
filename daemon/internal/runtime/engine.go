@@ -116,6 +116,29 @@ func (e *Engine) SetApprovalMode(mode string) (string, error) {
 	return norm, nil
 }
 
+// LLMConfig returns a secret-free snapshot of the active LLM provider configuration.
+func (e *Engine) LLMConfig() map[string]any {
+	if oc, ok := e.llm.(*OpenAICompatClient); ok {
+		return oc.ProviderConfigSnapshot()
+	}
+	return map[string]any{
+		"mode":        "demo",
+		"base_url":    "",
+		"model":       "demo",
+		"has_api_key": false,
+	}
+}
+
+// SetLLMConfig updates the active OpenAI-compatible provider base URL, model, and optional API key at runtime.
+func (e *Engine) SetLLMConfig(baseURL, model, apiKey string) (map[string]any, error) {
+	oc, ok := e.llm.(*OpenAICompatClient)
+	if !ok {
+		return nil, errors.New("live provider switching requires --llm openai mode")
+	}
+	oc.SetProviderConfig(baseURL, model, apiKey)
+	return oc.ProviderConfigSnapshot(), nil
+}
+
 func (e *Engine) SetDiffProvider(fn DiffProvider) {
 	e.mu.Lock()
 	e.diffProvider = fn

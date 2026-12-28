@@ -887,6 +887,51 @@ func (s *WSServer) runSession(
 			accepted := s.engine.SteerTask(p.TaskID, p.Text)
 			_ = sendEnv(0, "task.steered", map[string]any{"task_id": p.TaskID, "accepted": accepted})
 
+		case "thread.list":
+			threads, err := s.store.ListThreads(ctx, 100)
+			if err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = sendEnv(0, "thread.list", map[string]any{"threads": threads})
+
+		case "thread.messages":
+			var p struct {
+				ThreadID string `json:"thread_id"`
+			}
+			_ = json.Unmarshal(frame.Payload, &p)
+			tid := strings.TrimSpace(p.ThreadID)
+			if tid == "" {
+				tid = "default"
+			}
+			msgs, err := s.store.ListMessages(ctx, tid, 200)
+			if err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = sendEnv(0, "thread.messages", map[string]any{"thread_id": tid, "messages": msgs})
+
+		case "llm.config.get":
+			_ = sendEnv(0, "llm.config", s.engine.LLMConfig())
+
+		case "llm.config.set":
+			// Never log, emit, or echo api_key; keep it strictly in memory/vault.enc.
+			var p struct {
+				BaseURL string `json:"base_url"`
+				Model   string `json:"model"`
+				APIKey  string `json:"api_key"`
+			}
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "invalid llm.config.set payload"})
+				continue
+			}
+			cfgSnap, err := s.engine.SetLLMConfig(p.BaseURL, p.Model, p.APIKey)
+			if err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = sendEnv(0, "llm.config", cfgSnap)
+
 		case "desktop.status":
 			if dc == nil {
 				_ = sendEnv(0, "desktop.status", map[string]any{"enabled": false, "state": "disabled"})
