@@ -24,6 +24,7 @@ import (
 	"github.com/mevarx/locus/daemon/internal/runtime"
 	"github.com/mevarx/locus/daemon/internal/store"
 	"github.com/mevarx/locus/daemon/internal/tools"
+	"github.com/mevarx/locus/daemon/internal/vault"
 )
 
 const PairTokenTTL = 120 * time.Second
@@ -87,12 +88,14 @@ type WSServer struct {
 	autonomy *autonomy.Runner
 	mcpMgr   *tools.MCPManager
 	registry *runtime.Registry
+	vault    *vault.Vault
 	statusFn func() map[string]any
 	logger   *slog.Logger
 
-	mu          sync.Mutex
-	active      map[string][]*activeWSConn // deviceID -> active sessions
-	webSessions map[string]webSession      // opaque session token -> browser session
+	mu                 sync.Mutex
+	active             map[string][]*activeWSConn // deviceID -> active sessions
+	webSessions        map[string]webSession      // SHA-256(token) -> cached browser session
+	webauthnChallenges map[string]webauthnChallenge
 }
 
 func NewWSServer(id *VMIdentity, st *store.Store, eng *runtime.Engine, logger *slog.Logger) *WSServer {
@@ -100,12 +103,13 @@ func NewWSServer(id *VMIdentity, st *store.Store, eng *runtime.Engine, logger *s
 		logger = slog.Default()
 	}
 	return &WSServer{
-		identity:    id,
-		store:       st,
-		engine:      eng,
-		logger:      logger,
-		active:      make(map[string][]*activeWSConn),
-		webSessions: make(map[string]webSession),
+		identity:           id,
+		store:              st,
+		engine:             eng,
+		logger:             logger,
+		active:             make(map[string][]*activeWSConn),
+		webSessions:        make(map[string]webSession),
+		webauthnChallenges: make(map[string]webauthnChallenge),
 	}
 }
 
@@ -128,6 +132,12 @@ func (s *WSServer) SetMCP(mgr *tools.MCPManager, reg *runtime.Registry) {
 	s.mu.Unlock()
 }
 
+func (s *WSServer) SetVault(v *vault.Vault) {
+	s.mu.Lock()
+	s.vault = v
+	s.mu.Unlock()
+}
+
 // SetStatusProvider supplies a secret-free telemetry snapshot for the daemon.status WS frame.
 func (s *WSServer) SetStatusProvider(fn func() map[string]any) {
 	s.mu.Lock()
@@ -140,6 +150,7 @@ func (s *WSServer) RevokeDevice(ctx context.Context, deviceID string) error {
 	if err := s.store.RevokePairedDevice(ctx, deviceID); err != nil {
 		return err
 	}
+	_ = s.store.DeleteWebSessionsForDevice(ctx, deviceID)
 	s.mu.Lock()
 	conns := s.active[deviceID]
 	delete(s.active, deviceID)
@@ -174,6 +185,12 @@ func (s *WSServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/web/pair", s.handleWebPair)
 	mux.HandleFunc("/api/web/session", s.handleWebSession)
 	mux.HandleFunc("/api/web/logout", s.handleWebLogout)
+	mux.HandleFunc("/api/web/passkey/register/options", s.handlePasskeyRegisterOptions)
+	mux.HandleFunc("/api/web/passkey/register/verify", s.handlePasskeyRegisterVerify)
+	mux.HandleFunc("/api/web/passkey/login/options", s.handlePasskeyLoginOptions)
+	mux.HandleFunc("/api/web/passkey/login/verify", s.handlePasskeyLoginVerify)
+	mux.HandleFunc("/api/web/passkey/list", s.handlePasskeyList)
+	mux.HandleFunc("/api/web/passkey/delete", s.handlePasskeyDelete)
 }
 
 func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -738,6 +755,85 @@ func (s *WSServer) runSession(
 				continue
 			}
 			_ = sendEnv(0, "device.revoked", map[string]any{"device_id": p.DeviceID})
+
+		case "policy.mode.get":
+			_ = sendEnv(0, "policy.mode", map[string]any{"mode": s.engine.ApprovalMode()})
+
+		case "policy.mode.set":
+			var p struct {
+				Mode string `json:"mode"`
+			}
+			_ = json.Unmarshal(frame.Payload, &p)
+			norm, err := s.engine.SetApprovalMode(p.Mode)
+			if err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": err.Error()})
+				continue
+			}
+			_ = sendEnv(0, "policy.mode", map[string]any{"mode": norm})
+
+		case "openconnector.configure":
+			// Secrets go straight to vault.enc; never log, emit, or echo api_key.
+			var p struct {
+				Endpoint   string `json:"endpoint"`
+				APIKey     string `json:"api_key"`
+				AuthHeader string `json:"auth_header"`
+			}
+			if err := json.Unmarshal(frame.Payload, &p); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "invalid openconnector.configure payload"})
+				continue
+			}
+			s.mu.Lock()
+			vt := s.vault
+			mgr := s.mcpMgr
+			r := s.registry
+			s.mu.Unlock()
+			if vt == nil || mgr == nil || r == nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "openconnector vault/mcp manager not configured"})
+				continue
+			}
+			endpoint := strings.TrimSpace(p.Endpoint)
+			if endpoint == "" {
+				endpoint = tools.OpenConnectorCloudEndpoint
+			}
+			authHeader := strings.TrimSpace(p.AuthHeader)
+			if authHeader == "" {
+				authHeader = "x-api-key"
+			}
+			if err := vt.Set(tools.VaultKeyOpenConnectorURL, endpoint); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "failed to store openconnector endpoint"})
+				continue
+			}
+			if err := vt.Set(tools.VaultKeyOpenConnectorAuthHeader, authHeader); err != nil {
+				_ = sendEnv(0, "error", map[string]any{"error": "failed to store openconnector auth header"})
+				continue
+			}
+			if key := strings.TrimSpace(p.APIKey); key != "" {
+				if err := vt.Set(tools.VaultKeyOpenConnectorAPIKey, key); err != nil {
+					_ = sendEnv(0, "error", map[string]any{"error": "failed to store openconnector api key"})
+					continue
+				}
+			}
+			ocCfg, ok := tools.ResolveOpenConnectorConfig(tools.OpenConnectorOptions{
+				Endpoint:   endpoint,
+				AuthHeader: authHeader,
+			}, vt.Get)
+			if !ok {
+				_ = sendEnv(0, "error", map[string]any{"error": "openconnector configuration incomplete"})
+				continue
+			}
+			mgr.TrackConfig(ocCfg)
+			refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			statuses, err := mgr.Refresh(refreshCtx, r)
+			cancel()
+			resp := map[string]any{
+				"configured": true,
+				"endpoint":   ocCfg.Endpoint,
+				"servers":    statuses,
+			}
+			if err != nil {
+				resp["error"] = err.Error()
+			}
+			_ = sendEnv(0, "openconnector.configured", resp)
 
 		case "mcp.status":
 			if mcpMgr == nil {

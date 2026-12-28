@@ -98,7 +98,10 @@ Keep permissions restrictive (`root:locus`, mode `0640`). These secrets are read
      --db /var/lib/locus/locus.db \
      --transport wss://<your-host>/v1/ws
    ```
-   Open `https://<your-host>` in any desktop or mobile browser and paste the `pair_token` (or full JSON output).
+   Open `https://<your-host>` in any desktop or mobile browser and paste the `pair_token` (or full JSON output). Browser sessions are persisted as SHA-256 hashes in SQLite (`web_sessions`, 30-day TTL) so you stay signed in across `locusd` restarts.
+   - **Optional Passkeys (WebAuthn):** After pairing once, open **System (`4`) → BROWSER SESSION → Add Passkey** to enroll Windows Hello / Touch ID / Face ID / a security key for one-tap sign-in (only P-256 public keys are stored in SQLite; `locus pair` remains available as recovery).
+   - **Approval Modes:** Toggle between **Restricted** *(default)*, **Safe Turbo** *(keeps taint escalation `ASK`)*, and **Turbo** *(hard blocks like `git.push` to `main`/`master` always remain enforced)* under **System (`4`) → BROWSER SESSION → MODE**.
+   - **Open Connector UI:** Enter your Open Connector endpoint URL and API key directly under **System (`4`) → TOOL GATEWAYS (MCP)** (stored in `vault.enc` only).
 6. **Revoke a paired device:**
    ```bash
    sudo -u locus /usr/local/bin/locus devices revoke <device_id>

@@ -18,6 +18,29 @@ const (
 	DecisionCached Decision = "cached"
 )
 
+const (
+	// ApprovalModeRestricted forces manual approval (ASK) on side-effect and tainted actions (default).
+	ApprovalModeRestricted = "restricted"
+	// ApprovalModeSafeTurbo auto-approves untainted side-effect tools while keeping taint escalation (ASK) and hard blocks.
+	ApprovalModeSafeTurbo = "safe_turbo"
+	// ApprovalModeTurbo auto-approves both untainted and tainted side-effect tools while keeping explicit block rules and hard blocks.
+	ApprovalModeTurbo = "turbo"
+)
+
+// NormalizeApprovalMode returns a valid approval mode string, defaulting to ApprovalModeRestricted.
+func NormalizeApprovalMode(mode string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", ApprovalModeRestricted:
+		return ApprovalModeRestricted, true
+	case ApprovalModeSafeTurbo, "safe-turbo", "safe turbo":
+		return ApprovalModeSafeTurbo, true
+	case ApprovalModeTurbo:
+		return ApprovalModeTurbo, true
+	default:
+		return ApprovalModeRestricted, false
+	}
+}
+
 type ToolMeta struct {
 	Name            string
 	SideEffect      bool
@@ -60,6 +83,7 @@ type EvaluationInput struct {
 	CachedResult     *store.IdempotencyRecord
 	HasApprovedGrant bool
 	ReadOnlyOnly     bool
+	ApprovalMode     string // restricted (default) | safe_turbo | turbo
 }
 
 type EvaluationResult struct {
@@ -161,9 +185,14 @@ func Evaluate(in EvaluationInput) EvaluationResult {
 	}
 
 	sideEffect := IsSideEffectTool(in.Tool, in.Args)
+	mode, ok := NormalizeApprovalMode(in.ApprovalMode)
+	if !ok {
+		mode = ApprovalModeRestricted
+	}
 
-	// 6. TAINT_ESCALATION (Invariant 4): overrides always_allow / allow_once rules unconditionally.
-	if in.Task != nil && in.Task.Tainted && sideEffect {
+	// 6. TAINT_ESCALATION (Invariant 4): overrides always_allow / allow_once rules unconditionally
+	// in restricted and safe_turbo modes. Only explicit turbo mode bypasses taint escalation.
+	if in.Task != nil && in.Task.Tainted && sideEffect && mode != ApprovalModeTurbo {
 		return EvaluationResult{
 			Decision:        DecisionAsk,
 			Reason:          "tainted task attempting side-effect tool (forced ASK)",
@@ -181,6 +210,9 @@ func Evaluate(in EvaluationInput) EvaluationResult {
 		}
 		switch r.Action {
 		case "ask":
+			if mode == ApprovalModeTurbo {
+				continue
+			}
 			return EvaluationResult{
 				Decision:        DecisionAsk,
 				Reason:          fmt.Sprintf("policy rule requires approval for %q", r.Tool),
@@ -197,7 +229,19 @@ func Evaluate(in EvaluationInput) EvaluationResult {
 		}
 	}
 
-	// 8. Default action (fail closed to ASK).
+	// 8. Default action (fail closed to ASK in restricted mode; auto-allow in safe_turbo/turbo).
+	if mode == ApprovalModeTurbo {
+		return EvaluationResult{
+			Decision: DecisionAllow,
+			Reason:   fmt.Sprintf("auto-approved by turbo mode for %q", in.Tool.Name),
+		}
+	}
+	if mode == ApprovalModeSafeTurbo {
+		return EvaluationResult{
+			Decision: DecisionAllow,
+			Reason:   fmt.Sprintf("auto-approved by safe_turbo mode for %q", in.Tool.Name),
+		}
+	}
 	if sideEffect {
 		return EvaluationResult{
 			Decision:        DecisionAsk,

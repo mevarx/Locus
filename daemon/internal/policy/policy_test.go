@@ -183,3 +183,44 @@ func TestEvaluateProactiveIdleReadOnlyRestriction(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalModesRestrictedSafeTurboAndTurbo(t *testing.T) {
+	bot := &store.Bot{
+		ID:               "b-modes",
+		AllowedToolsJSON: `["*"]`,
+		PolicyRulesJSON:  `[{"tool":"git.push","action":"ask"}]`,
+	}
+	untainted := &store.Task{ID: "t-clean", MaxSteps: 10, MaxCostUSD: 1, Tainted: false}
+	tainted := &store.Task{ID: "t-taint", MaxSteps: 10, MaxCostUSD: 1, Tainted: true}
+	sideEffect := ToolMeta{Name: "sandbox.exec", SideEffect: true}
+
+	// Restricted: asks on untainted and tainted side-effect tools.
+	if res := Evaluate(EvaluationInput{Task: untainted, Bot: bot, Tool: sideEffect, ApprovalMode: ApprovalModeRestricted}); res.Decision != DecisionAsk {
+		t.Fatalf("restricted untainted expected ASK, got %+v", res)
+	}
+	if res := Evaluate(EvaluationInput{Task: tainted, Bot: bot, Tool: sideEffect, ApprovalMode: ApprovalModeRestricted}); res.Decision != DecisionAsk || !res.TaintEscalated {
+		t.Fatalf("restricted tainted expected taint-escalated ASK, got %+v", res)
+	}
+
+	// Safe Turbo: auto-allows untainted side effects, still asks when tainted or on explicit ask rule.
+	if res := Evaluate(EvaluationInput{Task: untainted, Bot: bot, Tool: sideEffect, ApprovalMode: ApprovalModeSafeTurbo}); res.Decision != DecisionAllow {
+		t.Fatalf("safe_turbo untainted expected ALLOW, got %+v", res)
+	}
+	if res := Evaluate(EvaluationInput{Task: tainted, Bot: bot, Tool: sideEffect, ApprovalMode: ApprovalModeSafeTurbo}); res.Decision != DecisionAsk || !res.TaintEscalated {
+		t.Fatalf("safe_turbo tainted expected taint-escalated ASK, got %+v", res)
+	}
+	if res := Evaluate(EvaluationInput{Task: untainted, Bot: bot, Tool: ToolMeta{Name: "git.push", SideEffect: true}, Args: map[string]any{"branch": "agent/x"}, ApprovalMode: ApprovalModeSafeTurbo}); res.Decision != DecisionAsk {
+		t.Fatalf("safe_turbo explicit ask rule expected ASK, got %+v", res)
+	}
+
+	// Turbo: auto-allows untainted and tainted side effects, still hard-blocks main/master push.
+	if res := Evaluate(EvaluationInput{Task: tainted, Bot: bot, Tool: sideEffect, ApprovalMode: ApprovalModeTurbo}); res.Decision != DecisionAllow {
+		t.Fatalf("turbo tainted expected ALLOW, got %+v", res)
+	}
+	if res := Evaluate(EvaluationInput{Task: untainted, Bot: bot, Tool: ToolMeta{Name: "git.push", SideEffect: true}, Args: map[string]any{"branch": "agent/x"}, ApprovalMode: ApprovalModeTurbo}); res.Decision != DecisionAllow {
+		t.Fatalf("turbo non-protected git.push expected ALLOW, got %+v", res)
+	}
+	if res := Evaluate(EvaluationInput{Task: untainted, Bot: bot, Tool: ToolMeta{Name: "git.push", SideEffect: true}, Args: map[string]any{"branch": "main"}, ApprovalMode: ApprovalModeTurbo}); res.Decision != DecisionBlock {
+		t.Fatalf("turbo push to main MUST stay BLOCK, got %+v", res)
+	}
+}

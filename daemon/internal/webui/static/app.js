@@ -48,6 +48,8 @@ const state = {
   mcpServers: [],
   skills: [],
   devices: [],
+  passkeys: [],
+  approvalMode: "restricted",
 
   // Health telemetry (/healthz & /readyz)
   health: null,
@@ -456,6 +458,8 @@ function requestFullSync() {
   sendFrame("skill.list", {});
   sendFrame("mcp.status", {});
   sendFrame("device.list", {});
+  sendFrame("policy.mode.get", {});
+  fetchPasskeys();
   if (transport.mode === "noise") {
     sendFrame("daemon.status", {});
   }
@@ -707,6 +711,25 @@ function handleEnvelope(env) {
     case "mcp.refreshed": {
       state.mcpServers = Array.isArray(p.servers) ? p.servers : [];
       if (p.error) setError(p.error);
+      break;
+    }
+
+    case "openconnector.configured": {
+      state.mcpServers = Array.isArray(p.servers) ? p.servers : [];
+      if (p.error) {
+        setError(p.error);
+        showToast("Open Connector saved (refresh warning)", "accent");
+      } else {
+        setError("");
+        showToast("Open Connector connected & refreshed", "ok");
+      }
+      break;
+    }
+
+    case "policy.mode": {
+      if (p.mode === "restricted" || p.mode === "safe_turbo" || p.mode === "turbo") {
+        state.approvalMode = p.mode;
+      }
       break;
     }
 
@@ -1606,7 +1629,210 @@ function renderActivity() {
   }
 }
 
+function renderApprovalMode() {
+  const group = $("approval-mode-segmented");
+  const hint = $("approval-mode-hint");
+  if (!group) return;
+  const mode = state.approvalMode || "restricted";
+  for (const btn of group.querySelectorAll("[data-approval-mode]")) {
+    const active = btn.dataset.approvalMode === mode;
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+    btn.tabIndex = active ? 0 : -1;
+  }
+  if (hint) {
+    if (mode === "turbo") {
+      hint.textContent = "Turbo: auto-approves side-effect AND tainted tools (hard blocks like git.push main remain blocked).";
+    } else if (mode === "safe_turbo") {
+      hint.textContent = "Safe Turbo: auto-approves untainted side effects; still asks when tainted or on explicit ask rules.";
+    } else {
+      hint.textContent = "Restricted: manual approval required for side-effect and tainted tools.";
+    }
+  }
+}
+
+function b64urlToBytes(str) {
+  const pad = "=".repeat((4 - (str.length % 4)) % 4);
+  const b64 = (str + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToB64url(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function fetchPasskeys() {
+  if (!state.authenticated) return;
+  try {
+    const res = await fetch("/api/web/passkey/list", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
+    renderPasskeys();
+  } catch {
+    // ignore transient offline error
+  }
+}
+
+function renderPasskeys() {
+  const list = $("passkey-list");
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.passkeys || state.passkeys.length === 0) {
+    list.append(el("div", "empty-compact", "No passkeys registered yet. Click Add Passkey for one-tap login."));
+    return;
+  }
+  for (const pk of state.passkeys) {
+    const row = el("div", "item-row");
+    const main = el("div", "item-main");
+    main.append(
+      el("div", "item-title", pk.label || "Passkey"),
+      el("div", "item-meta", `rp: ${pk.rp_id} | uses: ${pk.sign_count ?? 0}`)
+    );
+    const delBtn = el("button", "btn btn-sm btn-danger", "Delete");
+    delBtn.type = "button";
+    delBtn.addEventListener("click", async () => {
+      const res = await fetch("/api/web/passkey/delete", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: pk.id }),
+      });
+      if (res.ok) {
+        showToast("Passkey removed", "ok");
+        await fetchPasskeys();
+      } else {
+        showToast("Failed to remove passkey", "accent");
+      }
+    });
+    row.append(main, delBtn);
+    list.append(row);
+  }
+}
+
+async function registerPasskey() {
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    showToast("Passkeys not supported on this browser/origin", "accent");
+    return;
+  }
+  try {
+    const optRes = await fetch("/api/web/passkey/register/options", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    const opts = await optRes.json();
+    if (!optRes.ok) {
+      setError(opts.error || "Failed to start passkey registration");
+      return;
+    }
+    opts.challenge = b64urlToBytes(opts.challenge);
+    opts.user.id = b64urlToBytes(opts.user.id);
+    if (Array.isArray(opts.excludeCredentials)) {
+      opts.excludeCredentials = opts.excludeCredentials.map((c) => ({ ...c, id: b64urlToBytes(c.id) }));
+    }
+    const cred = await navigator.credentials.create({ publicKey: opts });
+    if (!cred) return;
+    const verifyRes = await fetch("/api/web/passkey/register/verify", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: bytesToB64url(cred.rawId),
+        label: `${state.deviceName || "Browser"} Passkey`,
+        response: {
+          clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
+          attestationObject: bytesToB64url(cred.response.attestationObject),
+        },
+      }),
+    });
+    const verified = await verifyRes.json();
+    if (!verifyRes.ok) {
+      setError(verified.error || "Passkey verification failed");
+      return;
+    }
+    setError("");
+    showToast("Passkey added! Use Sign in with Passkey anytime.", "ok");
+    await fetchPasskeys();
+  } catch (err) {
+    setError(err && err.message ? `Passkey cancelled: ${err.message}` : "Passkey registration cancelled");
+  }
+}
+
+async function loginWithPasskey() {
+  const errEl = $("pair-error");
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    if (errEl) {
+      errEl.textContent = "Passkeys are not supported on this browser or origin.";
+      errEl.hidden = false;
+    }
+    return;
+  }
+  if (errEl) errEl.hidden = true;
+  try {
+    const optRes = await fetch("/api/web/passkey/login/options", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    const opts = await optRes.json();
+    if (!optRes.ok) {
+      if (errEl) {
+        errEl.textContent = opts.error || "No passkey registered yet.";
+        errEl.hidden = false;
+      }
+      return;
+    }
+    opts.challenge = b64urlToBytes(opts.challenge);
+    if (Array.isArray(opts.allowCredentials)) {
+      opts.allowCredentials = opts.allowCredentials.map((c) => ({ ...c, id: b64urlToBytes(c.id) }));
+    }
+    const assertion = await navigator.credentials.get({ publicKey: opts });
+    if (!assertion) return;
+    const verifyRes = await fetch("/api/web/passkey/login/verify", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: bytesToB64url(assertion.rawId),
+        response: {
+          clientDataJSON: bytesToB64url(assertion.response.clientDataJSON),
+          authenticatorData: bytesToB64url(assertion.response.authenticatorData),
+          signature: bytesToB64url(assertion.response.signature),
+        },
+      }),
+    });
+    const verified = await verifyRes.json();
+    if (!verifyRes.ok) {
+      if (errEl) {
+        errEl.textContent = verified.error || "Passkey sign-in failed.";
+        errEl.hidden = false;
+      }
+      return;
+    }
+    state.authenticated = true;
+    state.deviceId = verified.device_id || "";
+    state.deviceName = verified.device_name || "Web Browser";
+    const dlg = $("pair-dialog");
+    if (dlg && dlg.open) dlg.close();
+    showToast("Signed in with Passkey", "ok");
+    connectWS();
+    await fetchPasskeys();
+    renderAll();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err && err.message ? `Passkey cancelled: ${err.message}` : "Passkey sign-in cancelled.";
+      errEl.hidden = false;
+    }
+  }
+}
+
 function renderSystemPanels() {
+  renderApprovalMode();
+  renderPasskeys();
   $("session-meta").textContent = state.authenticated
     ? `${state.deviceName || "Web Browser"} // ${state.deviceId}`
     : "Not paired";
@@ -2168,6 +2394,40 @@ function bindEvents() {
     sendFrame("mcp.refresh", {});
     showToast("Requested MCP gateway refresh");
   });
+  const modeGroup = $("approval-mode-segmented");
+  if (modeGroup) {
+    modeGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-approval-mode]");
+      if (!btn) return;
+      const mode = btn.dataset.approvalMode;
+      sendFrame("policy.mode.set", { mode });
+      state.approvalMode = mode;
+      renderApprovalMode();
+      showToast(`Approval mode set to ${btn.textContent}`, "ok");
+    });
+  }
+  const ocForm = $("openconnector-form");
+  if (ocForm) {
+    ocForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const endpoint = $("oc-endpoint").value.trim();
+      const authHeader = $("oc-auth-header").value.trim() || "x-api-key";
+      const keyInput = $("oc-api-key");
+      const apiKey = keyInput.value.trim();
+      sendFrame("openconnector.configure", { endpoint, api_key: apiKey, auth_header: authHeader });
+      keyInput.value = "";
+      showToast("Saving Open Connector config to vault.enc…");
+    });
+  }
+  const addPasskeyBtn = $("btn-add-passkey");
+  if (addPasskeyBtn) {
+    addPasskeyBtn.addEventListener("click", registerPasskey);
+  }
+  const passkeyLoginBtn = $("btn-passkey-login");
+  if (passkeyLoginBtn) {
+    if (!window.PublicKeyCredential) passkeyLoginBtn.hidden = true;
+    passkeyLoginBtn.addEventListener("click", loginWithPasskey);
+  }
   $("btn-logout").addEventListener("click", performLogout);
 
   $("bot-select").addEventListener("change", (e) => {

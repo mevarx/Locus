@@ -60,24 +60,78 @@ func (s *WSServer) resolveWebSession(ctx context.Context, r *http.Request) (*sto
 	if tok == "" {
 		return nil, "", false
 	}
+	tokHash := HashPairToken(tok)
+	now := time.Now().UTC()
+
 	s.mu.Lock()
-	sess, ok := s.webSessions[tok]
-	if ok && time.Now().UTC().After(sess.expiresAt) {
-		delete(s.webSessions, tok)
+	sess, ok := s.webSessions[tokHash]
+	if ok && now.After(sess.expiresAt) {
+		delete(s.webSessions, tokHash)
 		ok = false
 	}
 	s.mu.Unlock()
+
 	if !ok {
-		return nil, "", false
+		rec, err := s.store.GetWebSession(ctx, tokHash)
+		if err != nil {
+			return nil, "", false
+		}
+		sess = webSession{
+			deviceID:   rec.DeviceID,
+			deviceName: rec.DeviceName,
+			expiresAt:  rec.ExpiresAt,
+		}
+		s.mu.Lock()
+		s.webSessions[tokHash] = sess
+		s.mu.Unlock()
 	}
+
 	dev, err := s.store.GetPairedDevice(ctx, sess.deviceID)
 	if err != nil || dev.RevokedAt != nil {
 		s.mu.Lock()
-		delete(s.webSessions, tok)
+		delete(s.webSessions, tokHash)
 		s.mu.Unlock()
+		_ = s.store.DeleteWebSession(ctx, tokHash)
 		return nil, "", false
 	}
 	return dev, tok, true
+}
+
+func (s *WSServer) issueWebSession(w http.ResponseWriter, r *http.Request, dev *store.PairedDevice) error {
+	rawTok := make([]byte, 32)
+	if _, err := rand.Read(rawTok); err != nil {
+		return err
+	}
+	sessionTok := base64.RawURLEncoding.EncodeToString(rawTok)
+	tokHash := HashPairToken(sessionTok)
+	expiresAt := time.Now().UTC().Add(webSessionTTL)
+
+	if err := s.store.SaveWebSession(r.Context(), tokHash, dev.DeviceID, dev.Name, expiresAt); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.webSessions[tokHash] = webSession{
+		deviceID:   dev.DeviceID,
+		deviceName: dev.Name,
+		expiresAt:  expiresAt,
+	}
+	s.mu.Unlock()
+
+	secure := isHTTPSRequest(r)
+	cookieName := webCookieHTTP
+	if secure {
+		cookieName = webCookieHTTPS
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    sessionTok,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(webSessionTTL.Seconds()),
+	})
+	return nil
 }
 
 func (s *WSServer) handleWebPair(w http.ResponseWriter, r *http.Request) {
@@ -135,34 +189,10 @@ func (s *WSServer) handleWebPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawTok := make([]byte, 32)
-	if _, err := rand.Read(rawTok); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "session token failed"})
+	if err := s.issueWebSession(w, r, dev); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "session creation failed"})
 		return
 	}
-	sessionTok := base64.RawURLEncoding.EncodeToString(rawTok)
-	s.mu.Lock()
-	s.webSessions[sessionTok] = webSession{
-		deviceID:   dev.DeviceID,
-		deviceName: dev.Name,
-		expiresAt:  time.Now().UTC().Add(webSessionTTL),
-	}
-	s.mu.Unlock()
-
-	secure := isHTTPSRequest(r)
-	cookieName := webCookieHTTP
-	if secure {
-		cookieName = webCookieHTTPS
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
-		Value:    sessionTok,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(webSessionTTL.Seconds()),
-	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
@@ -202,9 +232,11 @@ func (s *WSServer) handleWebLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tok := readSessionToken(r); tok != "" {
+		tokHash := HashPairToken(tok)
 		s.mu.Lock()
-		delete(s.webSessions, tok)
+		delete(s.webSessions, tokHash)
 		s.mu.Unlock()
+		_ = s.store.DeleteWebSession(r.Context(), tokHash)
 	}
 	for _, name := range []string{webCookieHTTPS, webCookieHTTP} {
 		http.SetCookie(w, &http.Cookie{

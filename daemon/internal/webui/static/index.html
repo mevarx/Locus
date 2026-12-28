@@ -471,11 +471,22 @@
                       <button type="button" class="seg-btn" role="radio" tabindex="-1" data-theme-choice="system" aria-checked="false">System</button>
                     </div>
                   </div>
+                  <div class="appearance-row">
+                    <span class="mono-label" id="approval-mode-label">MODE</span>
+                    <div class="theme-segmented" role="radiogroup" aria-labelledby="approval-mode-label" id="approval-mode-segmented">
+                      <button type="button" class="seg-btn" role="radio" tabindex="0" data-approval-mode="restricted" aria-checked="true">Restricted</button>
+                      <button type="button" class="seg-btn" role="radio" tabindex="-1" data-approval-mode="safe_turbo" aria-checked="false">Safe Turbo</button>
+                      <button type="button" class="seg-btn" role="radio" tabindex="-1" data-approval-mode="turbo" aria-checked="false">Turbo</button>
+                    </div>
+                  </div>
+                  <p class="muted" id="approval-mode-hint">Restricted: manual approval required for side-effect and tainted tools.</p>
                   <div class="row-actions">
+                    <button type="button" class="btn btn-sm" id="btn-add-passkey">Add Passkey</button>
                     <button type="button" class="btn btn-sm" id="btn-repair">Pair new token</button>
                     <button type="button" class="btn btn-sm btn-danger" id="btn-logout">Sign out</button>
                   </div>
-                  <p class="muted">Session uses <code>HttpOnly; SameSite=Strict</code> cookie. Zero secrets in Web Storage.</p>
+                  <div class="item-list" id="passkey-list"></div>
+                  <p class="muted">Session uses persistent SHA-256 hashed <code>HttpOnly; SameSite=Strict</code> cookie. Passkeys store public keys only.</p>
                 </div>
               </section>
             </div>
@@ -501,8 +512,27 @@
                 <span class="frame-rule" aria-hidden="true"></span>
                 <button type="button" class="btn btn-xs" id="btn-mcp-refresh">Refresh MCP</button>
               </div>
-              <div class="frame-body">
+              <div class="frame-body stack-md">
                 <div class="item-list" id="mcp-list"></div>
+                <form class="memory-form" id="openconnector-form" autocomplete="off">
+                  <div class="field-grid">
+                    <div class="field">
+                      <label for="oc-endpoint">OPEN CONNECTOR URL</label>
+                      <input id="oc-endpoint" name="oc_endpoint" type="url" autocapitalize="none" autocorrect="off" spellcheck="false" value="https://api.openconnector.dev/mcp" placeholder="https://api.openconnector.dev/mcp" required>
+                    </div>
+                    <div class="field">
+                      <label for="oc-auth-header">AUTH HEADER</label>
+                      <input id="oc-auth-header" name="oc_auth_header" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" value="x-api-key" placeholder="x-api-key">
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="oc-api-key">API KEY (STORED IN VAULT.ENC ONLY)</label>
+                    <input id="oc-api-key" name="oc_api_key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="oc_... (leave blank to keep existing)">
+                  </div>
+                  <div class="row-actions">
+                    <button type="submit" class="btn btn-sm btn-primary" id="btn-oc-connect">Connect Open Connector</button>
+                  </div>
+                </form>
               </div>
             </section>
 
@@ -612,6 +642,7 @@
       </div>
       <p class="alert-inline" id="pair-error" role="alert" hidden></p>
       <div class="row-actions">
+        <button type="button" class="btn" id="btn-passkey-login">Sign in with Passkey</button>
         <button type="button" class="btn" id="btn-cancel-pair">Cancel</button>
         <button type="submit" class="btn btn-primary" id="btn-submit-pair">
           <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>

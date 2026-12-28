@@ -288,6 +288,7 @@ func cmdServe(args []string) error {
 		wsSrv.SetBrowser(browserSup)
 		wsSrv.SetAutonomy(autonomyRunner)
 		wsSrv.SetMCP(mcpMgr, reg)
+		wsSrv.SetVault(vt)
 		healthCfg := transport.HealthConfig{
 			Store:         st,
 			SandboxMode:   probe.Mode,

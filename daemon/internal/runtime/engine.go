@@ -55,9 +55,31 @@ type Engine struct {
 	active        map[string]context.CancelFunc
 	inQueue       map[string]bool
 	readOnlyTasks map[string]bool
+	approvalMode  string
 	started       bool
 	stopping      bool
 	closeOnce     sync.Once
+}
+
+func (e *Engine) ApprovalMode() string {
+	e.mu.Lock()
+	mode := e.approvalMode
+	e.mu.Unlock()
+	if mode == "" {
+		return policy.ApprovalModeRestricted
+	}
+	return mode
+}
+
+func (e *Engine) SetApprovalMode(mode string) (string, error) {
+	norm, ok := policy.NormalizeApprovalMode(mode)
+	if !ok {
+		return "", fmt.Errorf("invalid approval mode %q (want restricted, safe_turbo, or turbo)", mode)
+	}
+	e.mu.Lock()
+	e.approvalMode = norm
+	e.mu.Unlock()
+	return norm, nil
 }
 
 func (e *Engine) SetDiffProvider(fn DiffProvider) {
@@ -116,6 +138,7 @@ func NewEngine(st *store.Store, llm LLMClient, reg *Registry, reviewer policy.Au
 		active:        make(map[string]context.CancelFunc),
 		inQueue:       make(map[string]bool),
 		readOnlyTasks: make(map[string]bool),
+		approvalMode:  policy.ApprovalModeRestricted,
 	}
 }
 
@@ -650,6 +673,7 @@ func (e *Engine) evaluateAndExecuteTool(
 		CachedResult:     cached,
 		HasApprovedGrant: hasApprovedGrant,
 		ReadOnlyOnly:     e.isReadOnlyTask(task.ID),
+		ApprovalMode:     e.ApprovalMode(),
 	})
 
 	switch eval.Decision {
