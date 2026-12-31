@@ -25,6 +25,8 @@ type MCPServerConfig struct {
 	Name           string            `json:"name"`
 	Transport      string            `json:"transport"` // "stdio" | "http"
 	Primary        bool              `json:"primary,omitempty"`
+	Summary        string            `json:"summary,omitempty"`
+	Eager          bool              `json:"eager,omitempty"`
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
 	Endpoint       string            `json:"endpoint,omitempty"`
@@ -313,6 +315,8 @@ func (m *MCPManager) ConnectAndRegister(ctx context.Context, cfg MCPServerConfig
 			remoteName:  mt.Name,
 			locusName:   prefix + sanitizeToolSegment(mt.Name),
 			desc:        mt.Description,
+			summary:     strings.TrimSpace(cfg.Summary),
+			eager:       cfg.Eager,
 			readOnly:    isReadOnlyMCPTool(mt),
 			inputSchema: mt.InputSchema,
 			session:     session,
@@ -362,6 +366,8 @@ type mcpToolWrapper struct {
 	remoteName  string
 	locusName   string
 	desc        string
+	summary     string
+	eager       bool
 	readOnly    bool
 	inputSchema any
 	session     *mcp.ClientSession
@@ -369,6 +375,14 @@ type mcpToolWrapper struct {
 
 func (w *mcpToolWrapper) InputSchema() any {
 	return w.inputSchema
+}
+
+func (w *mcpToolWrapper) Deferred() bool {
+	return !w.eager
+}
+
+func (w *mcpToolWrapper) ServerSummary() string {
+	return w.summary
 }
 
 func (w *mcpToolWrapper) Meta() policy.ToolMeta {

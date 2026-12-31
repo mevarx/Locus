@@ -664,7 +664,7 @@ func (e *Engine) runTask(ctx context.Context, taskID string) error {
 			Task:     task,
 			Messages: msgs,
 			Steps:    steps,
-			Tools:    e.registry.Descriptors(),
+			Tools:    e.registry.DescriptorsForTask(revealedToolsFromSteps(steps)),
 			Memories: mems,
 		})
 		if err != nil {
@@ -689,6 +689,7 @@ func (e *Engine) runTask(ctx context.Context, taskID string) error {
 			return e.completeTaskWithText(ctx, task, stepIndex, resp.Text)
 		}
 
+		resp.ToolCall.Args = e.repairToolCallArgs(resp.ToolCall.Name, resp.ToolCall.Args)
 		callPayload, _ := json.Marshal(resp.ToolCall)
 		if err := e.recordStepAndEmit(ctx, task, stepIndex, store.StepToolCall, string(callPayload)); err != nil {
 			return err
@@ -702,6 +703,28 @@ func (e *Engine) runTask(ctx context.Context, taskID string) error {
 			return nil
 		}
 	}
+}
+
+func (e *Engine) repairToolCallArgs(toolName string, args map[string]any) map[string]any {
+	if len(args) == 0 {
+		return args
+	}
+	tool, ok := e.registry.Get(toolName)
+	if !ok {
+		return args
+	}
+	sp, ok := tool.(SchemaProvider)
+	if !ok {
+		return args
+	}
+	fixed, paths := RepairToolArgs(args, sp.InputSchema())
+	if len(paths) > 0 {
+		if e.logger != nil {
+			e.logger.Debug("repaired json-string tool args", "tool", toolName, "paths", paths)
+		}
+		return fixed
+	}
+	return args
 }
 
 // evaluateAndExecuteTool returns (true, nil) when the step completed and the loop should continue,
@@ -718,6 +741,7 @@ func (e *Engine) evaluateAndExecuteTool(
 	if args == nil {
 		args = map[string]any{}
 	}
+	args = e.repairToolCallArgs(toolName, args)
 	canonArgs, err := policy.CanonicalJSON(args)
 	if err != nil {
 		return false, fmt.Errorf("canonicalize args: %w", err)

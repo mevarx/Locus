@@ -64,7 +64,7 @@ var defaultTeamSpecs = []teamBotSpec{
 		AllowedTools: []string{
 			"web.read", "browser.open", "browser.snapshot", "browser.interact", "browser.collect", "browser.handoff", "browser.replay_skill",
 			"gmail.read", "workspace.read", "workspace.write",
-			"mcp.*", "bot.handoff", "memory.get", "memory.set",
+			"tools.search", "mcp.*", "bot.handoff", "memory.get", "memory.set",
 		},
 	},
 	{
@@ -75,7 +75,7 @@ var defaultTeamSpecs = []teamBotSpec{
 		AllowedTools: []string{
 			"sandbox.exec", "sandbox.exec_net", "workspace.read", "workspace.write",
 			"git.clone", "git.push", "desktop.*",
-			"mcp.*", "bot.handoff", "memory.get", "memory.set",
+			"tools.search", "mcp.*", "bot.handoff", "memory.get", "memory.set",
 		},
 	},
 	{
@@ -86,7 +86,7 @@ var defaultTeamSpecs = []teamBotSpec{
 		AllowedTools: []string{
 			"workspace.read", "workspace.write",
 			"gmail.read", "gmail.send", "github.create_pr",
-			"mcp.*", "bot.handoff", "memory.get", "memory.set",
+			"tools.search", "mcp.*", "bot.handoff", "memory.get", "memory.set",
 		},
 	},
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -29,6 +30,26 @@ type ToolOutput struct {
 // SchemaProvider is optionally implemented by tools (such as MCP tools) that expose a JSON Schema for their arguments.
 type SchemaProvider interface {
 	InputSchema() any
+}
+
+// DeferrableTool is implemented by tools (such as MCP tools) that may be
+// hidden from the initial LLM prompt until revealed by tools.search.
+type DeferrableTool interface {
+	Deferred() bool
+	ServerSummary() string
+}
+
+// LazyMCPEnabled reports whether deferred MCP tools should stay hidden from
+// the initial LLM prompt until revealed via tools.search. Defaults to true;
+// set LOCUS_MCP_LAZY=0 (or false/no/off) to restore eager schema injection.
+func LazyMCPEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("LOCUS_MCP_LAZY")))
+	switch v {
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
 }
 
 type Tool interface {
@@ -101,6 +122,120 @@ func (r *Registry) Descriptors() []ToolDescriptor {
 	return out
 }
 
+func deferredServerKey(toolName string) string {
+	if strings.HasPrefix(toolName, "mcp.") {
+		rest := strings.TrimPrefix(toolName, "mcp.")
+		if idx := strings.IndexByte(rest, '.'); idx > 0 {
+			return rest[:idx]
+		}
+	}
+	return "deferred"
+}
+
+func (r *Registry) deferredSearchDocs() []toolSearchDoc {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	docs := make([]toolSearchDoc, 0)
+	for _, name := range r.order {
+		t := r.tools[name]
+		dt, ok := t.(DeferrableTool)
+		if !ok || !dt.Deferred() {
+			continue
+		}
+		docs = append(docs, buildToolSearchDoc(t))
+	}
+	return docs
+}
+
+// DescriptorsForTask returns the tool descriptors visible to the LLM for the current task.
+// When lazy MCP discovery is enabled, deferred tools stay hidden until their canonical name
+// is present in revealed (replayed from tools.search results). tools.search itself is only
+// advertised when at least one deferred tool is registered and lazy mode is enabled.
+func (r *Registry) DescriptorsForTask(revealed map[string]bool) []ToolDescriptor {
+	lazy := LazyMCPEnabled()
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	type serverInfo struct {
+		count   int
+		summary string
+	}
+	servers := make(map[string]*serverInfo)
+	totalDeferred := 0
+	if lazy {
+		for _, name := range r.order {
+			t := r.tools[name]
+			dt, ok := t.(DeferrableTool)
+			if !ok || !dt.Deferred() {
+				continue
+			}
+			totalDeferred++
+			key := deferredServerKey(name)
+			info, exists := servers[key]
+			if !exists {
+				info = &serverInfo{}
+				servers[key] = info
+			}
+			info.count++
+			if info.summary == "" {
+				info.summary = strings.TrimSpace(dt.ServerSummary())
+			}
+		}
+	}
+
+	var searchCatalogSuffix string
+	if lazy && totalDeferred > 0 {
+		keys := make([]string, 0, len(servers))
+		for k := range servers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			info := servers[k]
+			unit := "tools"
+			if info.count == 1 {
+				unit = "tool"
+			}
+			if info.summary != "" {
+				parts = append(parts, fmt.Sprintf("%s (%d %s: %s)", k, info.count, unit, info.summary))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s (%d %s)", k, info.count, unit))
+			}
+		}
+		searchCatalogSuffix = " Available deferred MCP servers: " + strings.Join(parts, "; ") + "."
+	}
+
+	out := make([]ToolDescriptor, 0, len(r.order))
+	for _, name := range r.order {
+		if name == ToolSearchName && (!lazy || totalDeferred == 0) {
+			continue
+		}
+		t := r.tools[name]
+		if lazy {
+			if dt, ok := t.(DeferrableTool); ok && dt.Deferred() && !revealed[name] {
+				continue
+			}
+		}
+		meta := t.Meta()
+		description := t.Description()
+		if name == ToolSearchName && searchCatalogSuffix != "" {
+			description += searchCatalogSuffix
+		}
+		desc := ToolDescriptor{
+			Name:        meta.Name,
+			Description: description,
+			SideEffect:  meta.SideEffect,
+		}
+		if sp, ok := t.(SchemaProvider); ok {
+			desc.InputSchema = sp.InputSchema()
+		}
+		out = append(out, desc)
+	}
+	return out
+}
+
 func RegisterBuiltinTools(r *Registry, runner *sandbox.Runner) {
 	r.Register(&sandboxExecTool{runner: runner, forceNet: false})
 	r.Register(&sandboxExecTool{runner: runner, forceNet: true})
@@ -108,6 +243,7 @@ func RegisterBuiltinTools(r *Registry, runner *sandbox.Runner) {
 	r.Register(&workspaceWriteTool{})
 	r.Register(&workspaceEditTool{})
 	r.Register(&workspaceListTool{})
+	r.Register(newToolSearchTool(r))
 }
 
 type sandboxExecTool struct {
