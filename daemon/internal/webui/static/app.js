@@ -5,11 +5,22 @@
 //   - Zero external requests, CDNs, or frameworks.
 
 import { createSessionTransport } from "./transport-session.js";
+import { createLandingScene, mountSignInAscii, SCENE_STAGES } from "./landing-scene.js";
 
 const transport = window.LocusTransport || createSessionTransport();
 
+function initialPublicRoute() {
+  const p = (window.location.pathname || "/").toLowerCase();
+  if (p === "/signin" || p === "/pair" || p === "/login") return "signin";
+  return "landing";
+}
+
 const state = {
   authenticated: false,
+  publicRoute: initialPublicRoute(),
+  justPaired: false,
+  passkeyBannerDismissed: false,
+  landingStage: "isolation",
   connected: false,
   reconnecting: false,
   reconnectAttempts: 0,
@@ -76,6 +87,10 @@ let reconnectTimer = null;
 let healthTimer = null;
 let bootSkipHandler = null;
 let cmdItemsFiltered = [];
+let landingScene = null;
+let signInAscii = null;
+let manualStageLockUntil = 0;
+let landingScrollBound = false;
 const externalCommands = [];
 
 const SPARK_BLOCKS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -263,14 +278,47 @@ function startHealthPolling() {
 
 function renderPairHealthStrip() {
   const elStrip = $("ps-health-text");
-  if (!elStrip) return;
-  if (state.health) {
-    elStrip.textContent =
-      `daemon: ${state.health.status} | readyz: ${state.readyStatus} | ` +
-      `sandbox: ${state.health.sandbox_mode || "unknown"} | ` +
-      `heap: ${Number(state.health.heap_alloc_mib || 0).toFixed(1)}/${state.health.memory_cap_mib || 1536} MiB`;
-  } else {
-    elStrip.textContent = `daemon: ${state.readyStatus}`;
+  if (elStrip) {
+    if (state.health) {
+      elStrip.textContent =
+        `daemon: ${state.health.status} | readyz: ${state.readyStatus} | ` +
+        `sandbox: ${state.health.sandbox_mode || "unknown"} | ` +
+        `heap: ${Number(state.health.heap_alloc_mib || 0).toFixed(1)}/${state.health.memory_cap_mib || 1536} MiB`;
+    } else {
+      elStrip.textContent = `daemon: ${state.readyStatus} — verify locus serve --listen is running`;
+    }
+  }
+
+  // Landing nav pill + hero telemetry (real /healthz + /readyz only)
+  const pill = $("landing-health-pill");
+  const pillLabel = $("landing-health-label");
+  if (pill && pillLabel) {
+    const ok = state.health && state.readyStatus === "ready";
+    const reachable = Boolean(state.health);
+    pill.dataset.state = ok ? "online" : reachable ? "warn" : "offline";
+    const glyph = pill.querySelector(".conn-glyph");
+    if (glyph) glyph.textContent = ok ? "●" : reachable ? "◐" : "○";
+    pillLabel.textContent = ok ? "DAEMON OK" : reachable ? "DEGRADED" : "OFFLINE";
+  }
+
+  const protoEl = $("hero-tel-proto");
+  const statusEl = $("hero-tel-status");
+  const heapEl = $("hero-tel-heap");
+  const sbEl = $("hero-tel-sandbox");
+  if (protoEl) protoEl.textContent = state.health?.protocol || "locus.v1";
+  if (statusEl) {
+    statusEl.textContent = state.health ? `${state.health.status} / ${state.readyStatus}` : "unreachable";
+    statusEl.dataset.state = state.readyStatus === "ready" ? "ok" : "warn";
+  }
+  if (heapEl) {
+    heapEl.textContent = state.health
+      ? `${Number(state.health.heap_alloc_mib || 0).toFixed(1)} / ${state.health.memory_cap_mib || 1536} MiB`
+      : "-- / 1536 MiB";
+  }
+  if (sbEl) {
+    const mode = state.health?.sandbox_mode || "--";
+    sbEl.textContent = mode;
+    sbEl.dataset.state = mode === "bwrap" ? "ok" : mode === "restricted" ? "warn" : "";
   }
 }
 
@@ -376,14 +424,161 @@ async function checkSession() {
   renderAll();
 }
 
+function setLandingStage(stageName, fromUser = false) {
+  if (!SCENE_STAGES[stageName]) return;
+  state.landingStage = stageName;
+  if (fromUser) {
+    manualStageLockUntil = Date.now() + 8000;
+  }
+  for (const btn of document.querySelectorAll("#scene-stage-controls .stage-btn")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.stage === stageName));
+  }
+  const info = SCENE_STAGES[stageName];
+  const tag = $("scene-stage-tag");
+  const cap = $("scene-stage-caption");
+  if (tag) tag.textContent = info.tag;
+  if (cap) cap.textContent = info.caption;
+  if (landingScene) landingScene.setStage(stageName);
+}
+
+function setActiveStepperIndex(idx) {
+  const dots = document.querySelectorAll("#vault-stepper .vault-stepper-dot");
+  for (const dot of dots) {
+    if (Number(dot.dataset.stepIdx) === idx) {
+      dot.setAttribute("aria-current", "step");
+    } else {
+      dot.removeAttribute("aria-current");
+    }
+  }
+  const counter = $("vault-step-counter");
+  if (counter) {
+    counter.textContent = `${String(idx + 1).padStart(2, "0")} / 05`;
+  }
+}
+
+function syncActiveLandingStageFromScroll() {
+  if (state.authenticated || state.publicRoute !== "landing") return;
+  const sections = Array.from(document.querySelectorAll("[data-scene-stage]"));
+  if (!sections.length) return;
+  const focusY = window.innerWidth <= 920 ? window.innerHeight * 0.56 : window.innerHeight * 0.45;
+  let best = sections[0];
+  let bestDist = Infinity;
+  for (const sec of sections) {
+    const r = sec.getBoundingClientRect();
+    if (r.top <= focusY && r.bottom >= focusY) {
+      best = sec;
+      break;
+    }
+    const dist = Math.min(Math.abs(r.top - focusY), Math.abs(r.bottom - focusY));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = sec;
+    }
+  }
+  const next = best.dataset.sceneStage;
+  const idx = Number(best.dataset.stepIdx);
+  if (next) landingScene?.setStage(next);
+  if (!Number.isNaN(idx)) setActiveStepperIndex(idx);
+}
+
+function handleLandingScroll() {
+  if (state.authenticated || state.publicRoute !== "landing") return;
+  const header = $("lp-header");
+  if (header) header.dataset.scrolled = String(window.scrollY > 36);
+}
+
+function mountLandingExperience() {
+  if (!landingScene) {
+    landingScene = createLandingScene();
+  }
+  if (!landingScrollBound) {
+    window.addEventListener("scroll", handleLandingScroll, { passive: true });
+    landingScrollBound = true;
+  }
+  handleLandingScroll();
+}
+
+function unmountLandingExperience() {
+  if (landingScrollBound) {
+    window.removeEventListener("scroll", handleLandingScroll);
+    landingScrollBound = false;
+  }
+  if (landingScene) {
+    landingScene.dispose();
+    landingScene = null;
+  }
+}
+
+function mountSignInVisual() {
+  const pre = $("signin-ascii-cube");
+  if (pre && !signInAscii) {
+    signInAscii = mountSignInAscii(pre);
+  }
+}
+
+function unmountSignInVisual() {
+  if (signInAscii) {
+    signInAscii.dispose();
+    signInAscii = null;
+  }
+}
+
+function navigatePublic(route, push = true) {
+  const target = route === "signin" ? "signin" : "landing";
+  state.publicRoute = target;
+  if (push && transport.mode !== "noise") {
+    const nextPath = target === "signin" ? "/signin" : "/";
+    if (window.location.pathname !== nextPath) {
+      history.pushState({ publicRoute: target }, "", nextPath);
+    }
+  }
+  applyScreenVisibility();
+  window.scrollTo({ top: 0, behavior: "auto" });
+  if (target === "signin") {
+    const focusEl = $("ps-passkey-login") && !$("ps-passkey-login").hidden ? $("ps-passkey-login") : $("ps-token-input");
+    if (focusEl) focusEl.focus({ preventScroll: true });
+  }
+}
+
 function applyScreenVisibility() {
+  const landing = $("landing-screen");
+  const pair = $("pair-screen");
+  const app = $("app-shell");
   if (!state.bootDone) return;
+
   if (state.authenticated) {
-    $("pair-screen").hidden = true;
-    $("app-shell").hidden = false;
+    document.body.dataset.surface = "app";
+    if (landing) landing.hidden = true;
+    if (pair) pair.hidden = true;
+    if (app) app.hidden = false;
+    unmountLandingExperience();
+    unmountSignInVisual();
+    const docTitles = {
+      threads: "Locus — Threads",
+      queue: "Locus — Action Queue",
+      activity: "Locus — Activity Stream",
+      system: "Locus — System",
+      desktop: "Locus — Desktop",
+    };
+    document.title = docTitles[state.activeTab] || "Locus — Control Room";
+    return;
+  }
+
+  if (app) app.hidden = true;
+  if (transport.mode === "noise" || state.publicRoute === "signin") {
+    document.body.dataset.surface = "signin";
+    if (landing) landing.hidden = true;
+    if (pair) pair.hidden = false;
+    unmountLandingExperience();
+    mountSignInVisual();
+    document.title = "Locus — Sign in";
   } else {
-    $("app-shell").hidden = true;
-    $("pair-screen").hidden = false;
+    document.body.dataset.surface = "landing";
+    if (pair) pair.hidden = true;
+    if (landing) landing.hidden = false;
+    unmountSignInVisual();
+    mountLandingExperience();
+    document.title = "Locus — Self-Hosted Zero-Trust AI Agent Daemon";
   }
 }
 
@@ -431,6 +626,7 @@ function connectWS() {
       state.reconnectAttempts = 0;
       setError("");
       requestFullSync();
+      fetchPasskeys();
       renderAll();
     },
     onEnvelope: (env) => handleEnvelope(env),
@@ -1357,13 +1553,12 @@ function renderStartScreen() {
   const statusList = $("start-status-list");
   if (statusList) {
     statusList.replaceChildren();
-    const heapVal = state.health ? `${Number(state.health.heap_alloc_mib || 0).toFixed(1)}/${state.health.memory_cap_mib || 1536} MiB` : "--";
     const sbMode = state.health?.sandbox_mode || "--";
     const rows = [
-      ["DAEMON", state.connected ? "ONLINE" : "OFFLINE", state.connected ? "ok" : "warn"],
+      ["DAEMON", state.connected ? "ONLINE" : state.health ? "HTTP OK" : "OFFLINE", state.connected ? "ok" : state.health ? "warn" : "danger"],
       ["READYZ", (state.readyStatus || "--").toUpperCase(), state.readyStatus === "ready" ? "ok" : "warn"],
       ["SANDBOX", sbMode.toUpperCase(), sbMode === "bwrap" ? "ok" : sbMode === "restricted" ? "warn" : ""],
-      ["HEAP", heapVal, state.health ? heapLevel(state.health.heap_alloc_mib, state.health.memory_cap_mib) : ""],
+      ["PASSKEYS", String(state.passkeys.length), state.passkeys.length > 0 ? "ok" : ""],
     ];
     for (const [k, v, st] of rows) {
       const box = el("div", "status-kv");
@@ -1372,6 +1567,48 @@ function renderStartScreen() {
       box.append(el("span", "status-kv-k", k), valEl);
       statusList.append(box);
     }
+  }
+
+  // Home Overview HEAP gauge
+  const startHeapVal = $("start-heap-val");
+  const startHeapGauge = $("start-heap-gauge");
+  const startHeapWrap = $("start-heap-bar-wrap");
+  if (state.health && startHeapVal && startHeapGauge) {
+    const cap = Number(state.health.memory_cap_mib || 1536);
+    const heap = Number(state.health.heap_alloc_mib || 0);
+    const pct = Math.min(100, Math.round((heap / Math.max(1, cap)) * 100));
+    startHeapVal.textContent = `${heap.toFixed(1)} / ${cap} MiB (${pct}%)`;
+    const lvl = heapLevel(heap, cap);
+    if (startHeapWrap) {
+      startHeapWrap.setAttribute("aria-valuenow", String(Math.round(heap)));
+      startHeapWrap.setAttribute("aria-valuemax", String(cap));
+      startHeapWrap.dataset.level = lvl;
+    }
+    const { filled, empty } = asciiBarParts(heap, cap, 22);
+    startHeapGauge.replaceChildren(
+      el("span", "gauge-bracket", "["),
+      el("span", `gauge-fill${lvl ? ` is-${lvl}` : ""}`, filled),
+      el("span", "gauge-empty", empty),
+      el("span", "gauge-bracket", "]")
+    );
+  } else if (startHeapVal && startHeapGauge) {
+    startHeapVal.textContent = "-- / 1536 MiB";
+    startHeapGauge.replaceChildren(
+      el("span", "gauge-bracket", "["),
+      el("span", "gauge-empty", "······················"),
+      el("span", "gauge-bracket", "]")
+    );
+  }
+
+  // First-time passkey onboarding offer after pairing with pair_token
+  const onboard = $("passkey-onboard-banner");
+  if (onboard) {
+    const shouldShow =
+      state.justPaired &&
+      !state.passkeyBannerDismissed &&
+      state.passkeys.length === 0 &&
+      Boolean(window.PublicKeyCredential);
+    onboard.hidden = !shouldShow;
   }
 
   // Pending queue summary
@@ -1870,6 +2107,7 @@ async function fetchPasskeys() {
     const data = await res.json();
     state.passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
     renderPasskeys();
+    renderStartScreen();
   } catch {
     // ignore transient offline error
   }
@@ -1952,10 +2190,19 @@ async function registerPasskey() {
       return;
     }
     setError("");
+    state.justPaired = false;
+    state.passkeyBannerDismissed = true;
     showToast("Passkey added! Use Sign in with Passkey anytime.", "ok");
     await fetchPasskeys();
   } catch (err) {
-    setError(err && err.message ? `Passkey cancelled: ${err.message}` : "Passkey registration cancelled");
+    const isCancel = err && (err.name === "NotAllowedError" || err.name === "AbortError");
+    setError(
+      isCancel
+        ? "Passkey registration prompt was cancelled or timed out. You can add one anytime from System."
+        : err && err.message
+          ? `Passkey registration failed: ${err.message}`
+          : "Passkey registration cancelled."
+    );
   }
 }
 
@@ -1963,21 +2210,26 @@ async function loginWithPasskey(targetErrEl = null, fromPairScreen = false) {
   const errEl = targetErrEl || $("pair-error");
   if (!window.PublicKeyCredential || !navigator.credentials) {
     if (errEl) {
-      errEl.textContent = "Passkeys are not supported on this browser or origin.";
+      errEl.textContent = "Passkeys are not supported on this browser or origin. Use a 120-second locus pair token instead.";
       errEl.hidden = false;
     }
     return;
   }
   if (errEl) errEl.hidden = true;
+  const triggerBtn = fromPairScreen ? $("ps-passkey-login") : $("btn-passkey-login");
+  if (fromPairScreen && triggerBtn) setButtonLoading(triggerBtn, true, "Waiting for key…");
   try {
     const optRes = await fetch("/api/web/passkey/login/options", {
       method: "POST",
       credentials: "same-origin",
     });
-    const opts = await optRes.json();
+    const opts = await optRes.json().catch(() => ({}));
     if (!optRes.ok) {
+      const msg = String(opts.error || "");
       if (errEl) {
-        errEl.textContent = opts.error || "No passkey registered yet.";
+        errEl.textContent = /no passkey/i.test(msg)
+          ? "No passkey is registered on this daemon yet. Pair once with locus pair, then add a passkey."
+          : msg || "No passkey registered yet. Pair once with locus pair first.";
         errEl.hidden = false;
       }
       return;
@@ -2001,17 +2253,21 @@ async function loginWithPasskey(targetErrEl = null, fromPairScreen = false) {
         },
       }),
     });
-    const verified = await verifyRes.json();
+    const verified = await verifyRes.json().catch(() => ({}));
     if (!verifyRes.ok) {
       if (errEl) {
-        errEl.textContent = verified.error || "Passkey sign-in failed.";
+        errEl.textContent = verified.error || "Passkey sign-in failed. Try again or pair a fresh token.";
         errEl.hidden = false;
       }
       return;
     }
     state.authenticated = true;
+    state.justPaired = false;
     state.deviceId = verified.device_id || "";
     state.deviceName = verified.device_name || "Web Browser";
+    if (window.location.pathname !== "/") {
+      history.replaceState(null, "", "/");
+    }
     const dlg = $("pair-dialog");
     if (dlg && dlg.open) dlg.close();
     if (fromPairScreen) {
@@ -2024,9 +2280,19 @@ async function loginWithPasskey(targetErrEl = null, fromPairScreen = false) {
     renderAll();
   } catch (err) {
     if (errEl) {
-      errEl.textContent = err && err.message ? `Passkey cancelled: ${err.message}` : "Passkey sign-in cancelled.";
+      const isCancel = err && (err.name === "NotAllowedError" || err.name === "AbortError");
+      const isNet = err && (err.name === "TypeError" || /failed to fetch|network/i.test(err.message || ""));
+      if (isNet) {
+        errEl.textContent = `Cannot reach locusd at ${window.location.origin}. Check that locus serve --listen is running.`;
+      } else if (isCancel) {
+        errEl.textContent = "Passkey prompt was cancelled or timed out. Try again or pair with a 120-second locus pair token.";
+      } else {
+        errEl.textContent = err && err.message ? `Passkey error: ${err.message}` : "Passkey sign-in cancelled.";
+      }
       errEl.hidden = false;
     }
+  } finally {
+    if (fromPairScreen && triggerBtn) setButtonLoading(triggerBtn, false);
   }
 }
 
@@ -2543,14 +2809,16 @@ function syncThemeUI() {
   const resolved = api.getResolvedScheme();
   const isDark = resolved === "dark";
 
-  for (const id of ["btn-theme-toggle", "btn-pair-theme"]) {
+  for (const id of ["btn-theme-toggle", "btn-pair-theme", "btn-landing-theme"]) {
     const btn = $(id);
     if (btn) {
       btn.setAttribute("aria-checked", String(isDark));
       const lbl = btn.querySelector(".theme-label-text");
-      if (lbl) lbl.textContent = isDark ? "THEME: DARK" : "THEME: LIGHT";
+      if (lbl) lbl.textContent = id === "btn-landing-theme" ? (isDark ? "DARK" : "LIGHT") : (isDark ? "THEME: DARK" : "THEME: LIGHT");
     }
   }
+  if (landingScene) landingScene.syncTheme();
+  if (signInAscii) signInAscii.syncTheme();
   const mobBtn = $("btn-mobile-theme");
   if (mobBtn) {
     mobBtn.setAttribute("aria-checked", String(isDark));
@@ -2623,11 +2891,24 @@ function setButtonLoading(btn, loading, loadingLabel) {
 
 async function submitPairing(token, deviceName, errorEl) {
   errorEl.hidden = true;
+  if (!token) {
+    errorEl.textContent = "Paste a pair_token or the JSON output printed by locus pair.";
+    errorEl.hidden = false;
+    return false;
+  }
   try {
     await transport.pair(token, deviceName || "Web Browser");
     return true;
   } catch (err) {
-    errorEl.textContent = err.message || "Pairing failed";
+    const raw = String((err && err.message) || "Pairing failed");
+    const isNet = err && (err.name === "TypeError" || /failed to fetch|network/i.test(raw));
+    if (isNet) {
+      errorEl.textContent = `Cannot reach locusd at ${window.location.origin}. Check that locus serve --listen is running, then click Re-check daemon.`;
+    } else if (/invalid or expired|401/i.test(raw)) {
+      errorEl.textContent = "Token expired, invalid, or already used. pair_token is single-use and valid for 120 seconds — run locus pair again on your host.";
+    } else {
+      errorEl.textContent = raw;
+    }
     errorEl.hidden = false;
     return false;
   }
@@ -2655,14 +2936,26 @@ function resetLocalState() {
 }
 
 async function performLogout() {
-  await transport.logout();
+  try {
+    await transport.logout();
+  } catch {
+    /* still clear local UI state */
+  }
   disconnectWS();
   state.authenticated = false;
+  state.justPaired = false;
+  state.passkeyBannerDismissed = false;
+  state.publicRoute = "landing";
   state.deviceId = "";
   state.deviceName = "";
   resetLocalState();
+  if (transport.mode !== "noise" && window.location.pathname !== "/") {
+    history.pushState({ publicRoute: "landing" }, "", "/");
+  }
   applyScreenVisibility();
   renderAll();
+  void probeHealth();
+  showToast("Signed out — session cookie cleared", "ok");
 }
 
 // ---------------------------------------------------------------------------
@@ -2673,6 +2966,290 @@ function bindEvents() {
 
   $("btn-skip-boot").addEventListener("click", dismissBoot);
   $("boot-screen").addEventListener("click", dismissBoot);
+
+  // Landing & Sign-In navigation buttons
+  for (const id of ["btn-landing-signin", "btn-hero-signin", "btn-cta-signin", "btn-install-signin", "btn-footer-signin"]) {
+    const btn = $(id);
+    if (btn) btn.addEventListener("click", () => navigatePublic("signin"));
+  }
+
+  // Hero interactive 5-tab playground (real Locus runtime invariants)
+  const PLAYGROUND_SAMPLES = {
+    sandbox: {
+      cmd: "bwrap --unshare-all --ro-bind / / --tmpfs /tmp",
+      out: "env:      stripped (0 host secrets inherited)\nnetwork:  disabled unless explicitly approved\ntimeout:  isolated subprocess under locusd",
+    },
+    taint: {
+      cmd: "locus.policy.evaluate({ tool: \"git.push\", tainted: true })",
+      out: "source:   browser.navigate (untrusted: true)\nstate:    tasks.tainted = 1 (enforced in Go)\ndecision: ASK — external side effect paused",
+    },
+    browser: {
+      cmd: "browserd --stdio --single-slot",
+      out: "engine:   Camoucat + Playwright (NDJSON stdio)\nstream:   0 FPS when dashboard viewer is idle\noutput:   untrusted: true tagged on DOM responses",
+    },
+    mcp: {
+      cmd: "tools.search({ query: \"openconnector github pr\" })",
+      out: "mode:     lazy BM25 discovery (LOCUS_MCP_LAZY)\nrepair:   schema-guided JSON-string arg decoding\npolicy:   write MCP tools require ASK while tainted",
+    },
+    vault: {
+      cmd: "./bin/locus vault status",
+      out: "store:    vault.enc (read by locusd only)\nredactor: O(n+m) in-memory secret scrubbing\nforms:    secret.submit bypasses LLM transcripts",
+    },
+  };
+  const triggerSwapAnim = (node) => {
+    if (!node || reducedMotionMql.matches) return;
+    node.classList.remove("lp-swap-anim");
+    void node.offsetWidth;
+    node.classList.add("lp-swap-anim");
+  };
+
+  const activateTabGroup = (tabs, nextTab) => {
+    for (const t of tabs) {
+      const active = t === nextTab;
+      t.setAttribute("aria-selected", String(active));
+      t.tabIndex = active ? 0 : -1;
+    }
+  };
+
+  const wireRovingTabKeys = (tabs, horizontal) => {
+    tabs.forEach((tab, idx) => {
+      tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
+      tab.addEventListener("keydown", (e) => {
+        const prevKey = horizontal ? "ArrowLeft" : "ArrowUp";
+        const nextKey = horizontal ? "ArrowRight" : "ArrowDown";
+        let nextIdx = -1;
+        if (e.key === nextKey) nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === prevKey) nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          tabs[nextIdx].focus();
+          tabs[nextIdx].click();
+        }
+      });
+    });
+  };
+
+  const pgTabs = Array.from(document.querySelectorAll("#lp-pg-tabs .lp-pg-tab"));
+  const pgCmd = $("lp-pg-cmd");
+  const pgOut = $("lp-pg-out");
+  for (const tab of pgTabs) {
+    tab.addEventListener("click", () => {
+      const sample = PLAYGROUND_SAMPLES[tab.dataset.pgTab];
+      if (!sample) return;
+      activateTabGroup(pgTabs, tab);
+      if (pgCmd) pgCmd.textContent = sample.cmd;
+      if (pgOut) {
+        pgOut.textContent = sample.out;
+        triggerSwapAnim(pgOut);
+      }
+    });
+  }
+  wireRovingTabKeys(pgTabs, true);
+  const pgCopy = $("lp-pg-copy");
+  if (pgCopy) {
+    pgCopy.addEventListener("click", async () => {
+      const text = (pgCmd?.textContent || "").trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        pgCopy.textContent = "✓";
+        showToast("Copied command to clipboard", "ok");
+        setTimeout(() => { pgCopy.textContent = "⧉"; }, 1400);
+      } catch {
+        showToast("Select and copy the command manually", "accent");
+      }
+    });
+  }
+
+  // CLI Command Explorer (5 real commands from README/AGENTS)
+  const CMD_SAMPLES = {
+    serve: {
+      label: "Build & serve",
+      code: "cd daemon\ngo test ./...\ngo build -o ../bin/locus ./cmd/locus\n./bin/locus serve --listen 127.0.0.1:8787\n\n# locusd web & ws listening addr=127.0.0.1:8787\n# socket mode=0600  db=SQLite WAL  vault=vault.enc",
+    },
+    pair: {
+      label: "Pair browser",
+      code: "./bin/locus pair\n\n# Single-use pairing token (valid 120s)\n# Exchange at /signin for an HttpOnly; SameSite=Strict cookie\n# Passkeys (WebAuthn) can be enrolled after pairing",
+    },
+    doctor: {
+      label: "Doctor check",
+      code: "./bin/locus doctor\n\n# Checks: SQLite WAL integrity, vault.enc readable,\n#         bwrap sandbox availability, browserd worker",
+    },
+    tui: {
+      label: "Run TUI",
+      code: "./bin/locus tui\n\n# Connects over local Unix domain socket (mode 0600)\n# Disconnecting the TUI never cancels running tasks",
+    },
+    vault: {
+      label: "Vault & devices",
+      code: "./bin/locus vault --help\n./bin/locus devices list\n./bin/locus auth status\n\n# Only locusd reads secrets; child processes run stripped",
+    },
+  };
+  const cmdTabs = Array.from(document.querySelectorAll("#lp-cmd-tabs .lp-exp-tab"));
+  const codeLabel = $("lp-code-label");
+  const codePre = $("lp-code-pre");
+  for (const tab of cmdTabs) {
+    tab.addEventListener("click", () => {
+      const sample = CMD_SAMPLES[tab.dataset.cmdTab];
+      if (!sample) return;
+      activateTabGroup(cmdTabs, tab);
+      if (codeLabel) codeLabel.textContent = sample.label;
+      if (codePre) {
+        const codeEl = document.createElement("code");
+        codeEl.textContent = sample.code;
+        codePre.replaceChildren(codeEl);
+        triggerSwapAnim(codePre);
+      }
+    });
+  }
+  wireRovingTabKeys(cmdTabs, false);
+
+  // WCAG 2.2.2 pause/resume toggle for ambient dot-matrix & ASCII motion
+  const lpMotionBtn = $("btn-lp-motion-toggle");
+  if (lpMotionBtn) {
+    lpMotionBtn.addEventListener("click", () => {
+      if (!landingScene || typeof landingScene.setPaused !== "function") return;
+      const next = !landingScene.isPaused();
+      landingScene.setPaused(next);
+      lpMotionBtn.setAttribute("aria-pressed", String(next));
+      lpMotionBtn.textContent = next ? "Resume motion" : "Pause motion";
+    });
+  }
+  const codeCopy = $("lp-code-copy");
+  if (codeCopy) {
+    codeCopy.addEventListener("click", async () => {
+      const text = (codePre?.textContent || "").trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        codeCopy.textContent = "Copied";
+        showToast("Copied command to clipboard", "ok");
+        setTimeout(() => { codeCopy.textContent = "Copy"; }, 1400);
+      } catch {
+        showToast("Select and copy the command manually", "accent");
+      }
+    });
+  }
+
+  // Interactive Step 4 illustration buttons (Approve / Reject / Reset)
+  const storyApprove = $("btn-story-approve");
+  const storyReject = $("btn-story-reject");
+  const storyReset = $("btn-story-reset");
+  const storyOutcome = $("story-decision-outcome");
+  const storyIndex = $("story-decision-index");
+  const setStoryDecision = (choice) => {
+    if (landingScene && typeof landingScene.setDecision === "function") {
+      landingScene.setDecision(choice);
+    }
+    if (!storyOutcome || !storyReset || !storyIndex) return;
+    if (choice === "approved") {
+      storyIndex.textContent = "04 · approved once";
+      storyIndex.classList.remove("vault-step-red");
+      storyOutcome.textContent = "One narrow channel opens. The action runs once, keyed by SHA-256 so it cannot execute twice.";
+      storyOutcome.dataset.tone = "bone";
+      storyOutcome.hidden = false;
+      storyReset.hidden = false;
+    } else if (choice === "rejected") {
+      storyIndex.textContent = "04 · rejected";
+      storyIndex.classList.add("vault-step-red");
+      storyOutcome.textContent = "The tainted capsule is ejected. Locus saves a correction memory for future runs.";
+      storyOutcome.dataset.tone = "orange";
+      storyOutcome.hidden = false;
+      storyReset.hidden = false;
+    } else {
+      storyIndex.textContent = "04";
+      storyIndex.classList.remove("vault-step-red");
+      storyOutcome.hidden = true;
+      storyOutcome.textContent = "";
+      storyReset.hidden = true;
+    }
+  };
+  if (storyApprove) storyApprove.addEventListener("click", () => setStoryDecision("approved"));
+  if (storyReject) storyReject.addEventListener("click", () => setStoryDecision("rejected"));
+  if (storyReset) storyReset.addEventListener("click", () => setStoryDecision("pending"));
+
+  // Right-edge diamond chapter stepper clicks
+  for (const dot of document.querySelectorAll("#vault-stepper .vault-stepper-dot")) {
+    dot.addEventListener("click", () => {
+      const target = $(dot.dataset.target);
+      if (target) target.scrollIntoView({ behavior: reducedMotionMql.matches ? "auto" : "smooth", block: "center" });
+    });
+  }
+
+  // Bottom-right pause/resume toggle for 3D scene motion
+  const pauseBtn = $("btn-scene-pause");
+  const pauseGlyph = $("vault-pause-glyph");
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      if (!landingScene || typeof landingScene.setPaused !== "function") return;
+      const next = !landingScene.isPaused();
+      landingScene.setPaused(next);
+      pauseBtn.setAttribute("aria-pressed", String(next));
+      pauseBtn.setAttribute("aria-label", next ? "Resume 3D motion" : "Pause 3D motion");
+      if (pauseGlyph) pauseGlyph.textContent = next ? "▸" : "II";
+    });
+  }
+  const backBtn = $("btn-pair-back");
+  if (backBtn) backBtn.addEventListener("click", () => navigatePublic("landing"));
+
+  window.addEventListener("popstate", () => {
+    if (state.authenticated || transport.mode === "noise") return;
+    state.publicRoute = initialPublicRoute();
+    applyScreenVisibility();
+  });
+
+  // Landing 3D Containment Lattice interactive stage buttons
+  for (const btn of document.querySelectorAll("#scene-stage-controls .stage-btn")) {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.stage) setLandingStage(btn.dataset.stage, true);
+    });
+  }
+
+  // Copy buttons for Quick Start & locus pair commands
+  for (const btn of document.querySelectorAll("[data-copy-target]")) {
+    btn.addEventListener("click", async () => {
+      const target = $(btn.dataset.copyTarget);
+      if (!target) return;
+      const text = (target.textContent || "").trim();
+      if (!text) return;
+      let copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+      if (!copied) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.className = "sr-only";
+        document.body.append(ta);
+        ta.select();
+        try {
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        }
+        ta.remove();
+      }
+      if (copied) {
+        const orig = btn.textContent;
+        btn.textContent = "Copied";
+        btn.dataset.copied = "true";
+        showToast("Copied command to clipboard", "ok");
+        setTimeout(() => {
+          btn.textContent = orig;
+          delete btn.dataset.copied;
+        }, 1600);
+      } else {
+        showToast("Select and copy the command manually", "accent");
+      }
+    });
+  }
 
   // Pair screen form
   $("pair-screen-form").addEventListener("submit", async (e) => {
@@ -2688,9 +3265,15 @@ function bindEvents() {
       );
       if (ok) {
         $("ps-token-input").value = "";
+        state.justPaired = true;
+        state.passkeyBannerDismissed = false;
+        if (window.location.pathname !== "/") {
+          history.replaceState(null, "", "/");
+        }
         await checkSession();
         state.bootDone = true;
         applyScreenVisibility();
+        await fetchPasskeys();
       }
     } finally {
       setButtonLoading(submitBtn, false);
@@ -2805,7 +3388,7 @@ function bindEvents() {
   }
 
   // Theme switches & 3-state segmented control (with WAI-ARIA radiogroup arrow nav)
-  for (const id of ["btn-theme-toggle", "btn-mobile-theme", "btn-pair-theme"]) {
+  for (const id of ["btn-theme-toggle", "btn-mobile-theme", "btn-pair-theme", "btn-landing-theme"]) {
     const btn = $(id);
     if (btn) btn.addEventListener("click", toggleTheme);
   }
@@ -2891,6 +3474,17 @@ function bindEvents() {
   if (addPasskeyBtn) {
     addPasskeyBtn.addEventListener("click", registerPasskey);
   }
+  const onboardAddBtn = $("btn-onboard-add-passkey");
+  if (onboardAddBtn) {
+    onboardAddBtn.addEventListener("click", registerPasskey);
+  }
+  const onboardDismissBtn = $("btn-onboard-dismiss");
+  if (onboardDismissBtn) {
+    onboardDismissBtn.addEventListener("click", () => {
+      state.passkeyBannerDismissed = true;
+      renderStartScreen();
+    });
+  }
   const passkeyLoginBtn = $("btn-passkey-login");
   if (passkeyLoginBtn) {
     if (!window.PublicKeyCredential) passkeyLoginBtn.hidden = true;
@@ -2898,8 +3492,12 @@ function bindEvents() {
   }
   const psPasskeyBtn = $("ps-passkey-login");
   if (psPasskeyBtn) {
-    if (!window.PublicKeyCredential) psPasskeyBtn.hidden = true;
-    psPasskeyBtn.addEventListener("click", () => loginWithPasskey($("ps-error"), true));
+    if (!window.PublicKeyCredential) {
+      psPasskeyBtn.hidden = true;
+      const note = $("ps-passkey-support-note");
+      if (note) note.textContent = "Passkeys are unavailable on this browser or origin. Use the locus pair token form.";
+    }
+    psPasskeyBtn.addEventListener("click", () => loginWithPasskey($("ps-passkey-error"), true));
   }
   // Desktop view controls & 0-FPS idle enforcement
   const btnDeskStream = $("btn-desktop-stream");
@@ -2987,6 +3585,8 @@ function bindEvents() {
     chatMicBtn.addEventListener("click", toggleVoiceDictation);
   }
   $("btn-logout").addEventListener("click", performLogout);
+  const navLogoutBtn = $("btn-nav-logout");
+  if (navLogoutBtn) navLogoutBtn.addEventListener("click", performLogout);
 
   $("bot-select").addEventListener("change", (e) => {
     state.activeBotId = e.target.value;
@@ -3218,7 +3818,16 @@ window.LocusUI = {
 
 bindEvents();
 startHealthPolling();
-showBootAndProbe(false);
+(async function initialBoot() {
+  if (transport.mode === "noise") {
+    showBootAndProbe(false);
+    return;
+  }
+  await Promise.all([probeHealth(), checkSession()]);
+  state.bootDone = true;
+  applyScreenVisibility();
+  renderAll();
+})();
 // Warn when served over plain HTTP on a non-loopback host (PinchTab-inspired local-first posture).
 if (window.location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) {
   setError("Security notice: plain HTTP on a non-loopback host. Use HTTPS (altr tunnel / Cloudflare Tunnel / Tailscale) or SSH port-forwarding.");

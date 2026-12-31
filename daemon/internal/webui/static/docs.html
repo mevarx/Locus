@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>Locus Docs — Self-Hosted Zero-Trust AI Agent Daemon</title>
+  <link rel="icon" type="image/svg+xml" href="/locus-logo.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/docs.css">
+</head>
+<body class="docs-body" data-surface="landing">
+  <header class="docs-header">
+    <div class="docs-nav-shell">
+      <a href="/" class="docs-brand" aria-label="Locus home">
+        <img src="/locus-logo.svg" width="22" height="22" alt="" aria-hidden="true">
+        <span>Locus</span>
+        <span class="docs-brand-sep" aria-hidden="true">/</span>
+        <span class="docs-brand-sub">docs</span>
+      </a>
+      <div class="docs-nav-actions">
+        <a href="/" class="lp-btn lp-btn-ghost lp-btn-xs">Home</a>
+        <a href="https://github.com/mevarx/Locus" class="lp-btn lp-btn-ghost lp-btn-xs" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="/signin" class="lp-btn lp-btn-white lp-btn-xs">Sign in</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="docs-main">
+    <div class="docs-rails">
+      <aside class="docs-sidebar" aria-label="Documentation sections">
+        <div class="docs-side-sticky">
+          <div class="docs-side-label">Documentation</div>
+          <a href="#readme" class="docs-side-link" data-doc-section="readme" aria-current="page">Overview &amp; Quick Start</a>
+          <a href="#protocol" class="docs-side-link" data-doc-section="protocol">Protocol (locus.v1)</a>
+          <a href="#security" class="docs-side-link" data-doc-section="security">Security Model</a>
+          <a href="#architecture" class="docs-side-link" data-doc-section="architecture">Architecture</a>
+          <a href="#deployment" class="docs-side-link" data-doc-section="deployment">Deployment</a>
+        </div>
+      </aside>
+
+      <div class="docs-content">
+        <!-- SECTION 1: README / OVERVIEW -->
+        <article class="docs-article" id="readme" data-active="true">
+          <p class="docs-eyebrow">docs / overview</p>
+          <h1 class="docs-h1">Locus (<code>locus.v1</code>)</h1>
+          <p class="docs-lead">Self-hosted, zero-trust AI agent daemon and companion control plane built in Go, Python, and vanilla Web standards with zero agent frameworks or Docker-in-Docker.</p>
+
+          <h2 class="docs-h2">Core Design Principles</h2>
+          <ol class="docs-list">
+            <li><strong>Zero framework dependency</strong> — No LangChain, ZeroClaw, OpenClaw, or Docker-in-Docker.</li>
+            <li><strong>Strict secret isolation</strong> — Only <code>locusd</code> reads <code>LLM_API_KEY</code>, OAuth tokens, and <code>vault.enc</code>. Child processes (<code>bwrap</code>, <code>browserd</code>, coding CLIs) run with stripped environments.</li>
+            <li><strong>Offline-first clients</strong> — Tasks, routines, and watchers continue running when any browser or TUI disconnects.</li>
+            <li><strong>Deterministic taint escalation</strong> — Any untrusted external input (<code>browser.*</code>, <code>gmail.read</code>, webhooks, or <code>untrusted: true</code>) sets <code>tasks.tainted = 1</code> and forces external side effects to <code>ASK</code> in Go code.</li>
+            <li><strong>Idempotent side effects</strong> — Keyed by <code>sha256(task_id + ":" + step_index + ":" + tool_name + ":" + canonical_args_json)</code>. Completed keys return cached results.</li>
+            <li><strong>Hard resource caps</strong> — Steady-state RAM capped at <code>1536M</code> (<code>locusd.service</code>). <code>browserd</code> is single-slot and emits <code>0 FPS</code> when idle.</li>
+            <li><strong>No raw secret logs</strong> — <code>secret.form</code> and <code>secret.submit</code> go directly to <code>browserd</code> or <code>vault.enc</code> and never enter transcripts, events, or logs.</li>
+          </ol>
+
+          <h2 class="docs-h2">Quick Start</h2>
+          <div class="docs-code-card">
+            <div class="docs-code-head">
+              <span>bash — build &amp; serve</span>
+              <button type="button" class="lp-btn lp-btn-ghost lp-btn-xs" data-docs-copy="docs-qs-cmd">Copy</button>
+            </div>
+            <pre class="docs-pre" id="docs-qs-cmd"><code>cd daemon
+go test ./...
+go build -o ../bin/locus ./cmd/locus
+./bin/locus serve --listen 127.0.0.1:8787</code></pre>
+          </div>
+          <p class="docs-p">Pair your browser with <code>./bin/locus pair</code> (single-use token valid 120s), run the terminal UI with <code>./bin/locus tui</code>, or verify readiness with <code>./bin/locus doctor</code>.</p>
+
+          <h2 class="docs-h2">Cross-Platform Support</h2>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr><th>Subsystem</th><th>Linux</th><th>macOS</th><th>Windows</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>locusd + Web PWA + Passkeys</strong></td><td>Full (systemd or direct)</td><td>Full</td><td>Full</td></tr>
+                <tr><td><strong>Command Sandbox</strong></td><td><code>bwrap --unshare-all</code></td><td>Restricted allowlist + stripped env</td><td>Restricted allowlist + stripped env</td></tr>
+                <tr><td><strong>Local IPC Socket</strong></td><td><code>/run/locusd.sock</code> (0600)</td><td><code>~/.local/share/locus/locusd.sock</code></td><td><code>%TEMP%\locusd.sock</code></td></tr>
+                <tr><td><strong>Browser (browserd)</strong></td><td>Camoucat + Playwright</td><td>Camoucat + Playwright</td><td>Camoucat + Playwright</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <!-- SECTION 2: PROTOCOL -->
+        <article class="docs-article" id="protocol" data-active="false">
+          <p class="docs-eyebrow">docs / protocol</p>
+          <h1 class="docs-h1">Wire Protocol (<code>locus.v1</code>)</h1>
+          <p class="docs-lead">Normative contract shared by <code>locusd</code>, <code>browserd</code>, local IPC/TUI clients, the embedded Web PWA (<code>/v1/web/ws</code>), and Noise_IK remote clients (<code>/v1/ws</code>).</p>
+
+          <h2 class="docs-h2">Transports</h2>
+          <ul class="docs-list">
+            <li><strong>Remote E2EE (<code>/v1/ws</code>):</strong> WebSocket upgraded into a Noise_IK encrypted channel authenticating <code>vm_pubkey</code> and the paired device key.</li>
+            <li><strong>Browser Session (<code>/v1/web/ws</code> &amp; <code>/api/web/*</code>):</strong> <code>POST /api/web/pair</code> exchanges a single-use <code>pair_token</code> for an opaque <code>HttpOnly; SameSite=Strict</code> cookie (<code>__Host-locus_session</code> over HTTPS). Strict same-origin <code>Origin</code> checks protect against CSWSH.</li>
+            <li><strong>Local IPC (<code>/run/locusd.sock</code>):</strong> NDJSON over Unix domain socket (mode <code>0600</code>). Resolution order: <code>--socket</code>, <code>LOCUS_SOCKET</code>, <code>/run/locusd.sock</code>, <code>$XDG_RUNTIME_DIR/locusd.sock</code>, <code>~/.local/share/locus/locusd.sock</code>.</li>
+            <li><strong>Health Probes:</strong> Secret-free <code>GET /healthz</code> and <code>GET /readyz</code> report uptime, goroutines, heap allocation vs <code>1536 MiB</code>, sandbox mode, <code>browserd</code> state, and MCP gateway counts.</li>
+          </ul>
+
+          <h2 class="docs-h2">Common Envelope Format</h2>
+          <div class="docs-code-card">
+            <div class="docs-code-head"><span>json — locus.v1 envelope</span></div>
+            <pre class="docs-pre"><code>{
+  "seq": 104,
+  "kind": "task.state",
+  "ts": "2026-12-26T10:30:00.123456789Z",
+  "payload": {}
+}</code></pre>
+          </div>
+          <p class="docs-p">Durable events carry strictly monotonically increasing <code>seq</code> values from SQLite <code>events.seq</code>; ephemeral query replies use <code>seq: 0</code>.</p>
+
+          <h2 class="docs-h2">Key Client → Server Messages</h2>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr><th>kind</th><th>Description</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>sync.request</code></td><td>Replay missed durable events (<code>seq &gt; last_seen_seq</code>) plus current snapshots.</td></tr>
+                <tr><td><code>chat.send</code></td><td>Persist a user message and queue a task on the specified bot.</td></tr>
+                <tr><td><code>approval.decide</code></td><td>Resolve an approval gate: <code>allow_once</code>, <code>always_allow</code>, or <code>reject</code> (with optional <code>edited_args</code>).</td></tr>
+                <tr><td><code>secret.submit</code></td><td>Deliver sensitive input straight to <code>browserd</code> or <code>vault.enc</code> (never logged).</td></tr>
+                <tr><td><code>task.steer</code> / <code>task.cancel</code></td><td>Send mid-run steering guidance or cancel an active/parked task.</td></tr>
+                <tr><td><code>browser.stream</code> / <code>browser.input</code></td><td>Toggle JPEG frame streaming (<code>0 FPS</code> when off) and forward human takeover input.</td></tr>
+                <tr><td><code>mcp.status</code> / <code>mcp.refresh</code></td><td>Inspect secret-free MCP gateway status and refresh dynamic tools.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <!-- SECTION 3: SECURITY -->
+        <article class="docs-article" id="security" data-active="false">
+          <p class="docs-eyebrow">docs / security</p>
+          <h1 class="docs-h1">Security Model</h1>
+          <p class="docs-lead">Locus treats external web pages, emails, webhooks, third-party MCP responses, remote networks, and child processes as untrusted.</p>
+
+          <div class="docs-callout">
+            <strong>Approval modes note:</strong> Restricted mode is the default. Safe Turbo keeps taint escalation forced to <code>ASK</code>. Hard blocks (such as pushing directly to <code>main</code>/<code>master</code>) remain enforced.
+          </div>
+
+          <h2 class="docs-h2">Taint Escalation Matrix</h2>
+          <p class="docs-p">Once any untrusted input is read during a task (<code>tasks.tainted == 1</code>), deterministic policy code in <code>internal/policy/</code> forces external side effects to <code>ASK</code>:</p>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr><th>Tool Category</th><th>Examples</th><th>Policy While Tainted</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>External VCS / PR</td><td><code>git.push</code>, <code>github.create_pr</code></td><td>Forced <code>ASK</code></td></tr>
+                <tr><td>Outbound Messaging</td><td><code>gmail.send</code>, <code>gmail.trash</code></td><td>Forced <code>ASK</code></td></tr>
+                <tr><td>Networked Sandbox</td><td>network-enabled <code>bwrap</code></td><td>Forced <code>ASK</code></td></tr>
+                <tr><td>Write MCP Tools</td><td>mutating <code>mcp.*</code> calls</td><td>Forced <code>ASK</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2 class="docs-h2">Pairing, Sessions &amp; Revocation</h2>
+          <ul class="docs-list">
+            <li><strong>Single-use 120s pairing:</strong> <code>locus pair</code> stores only the hash of <code>pair_token</code> in <code>pair_tokens</code> and prints a short-lived token.</li>
+            <li><strong>Hardened Web PWA cookies:</strong> <code>POST /api/web/pair</code> burns the token and sets an opaque <code>HttpOnly; SameSite=Strict</code> cookie (<code>__Host-locus_session</code> with <code>Secure</code> over HTTPS). <code>POST /api/web/logout</code> invalidates the server session and emits <code>Clear-Site-Data</code>.</li>
+            <li><strong>Strict CSP:</strong> <code>script-src 'self'</code>, <code>style-src 'self'</code>, <code>frame-ancestors 'none'</code>, <code>object-src 'none'</code>, <code>X-Frame-Options: DENY</code>, zero <code>innerHTML</code> sinks.</li>
+            <li><strong>Instant revocation:</strong> <code>locus devices revoke &lt;device_id&gt;</code> sets <code>revoked_at</code> and immediately kills active Web PWA or Noise_IK sessions.</li>
+          </ul>
+
+          <h2 class="docs-h2">Systemd Hardening</h2>
+          <p class="docs-p">In production, <code>deploy/locusd.service</code> runs as unprivileged user <code>locus</code> with <code>MemoryMax=1536M</code>, <code>NoNewPrivileges=true</code>, <code>PrivateTmp=true</code>, <code>ProtectSystem=strict</code>, <code>ProtectHome=true</code>, and <code>/etc/locus/locus.env</code> owned by <code>root:locus</code> (mode <code>0640</code>).</p>
+        </article>
+
+        <!-- SECTION 4: ARCHITECTURE -->
+        <article class="docs-article" id="architecture" data-active="false">
+          <p class="docs-eyebrow">docs / architecture</p>
+          <h1 class="docs-h1">Architecture</h1>
+          <p class="docs-lead">A single static Go binary (<code>locusd</code>) owns all persistent state, secrets, policy enforcement, and external I/O. Every client and worker talks to it over explicit, minimal protocols.</p>
+
+          <h2 class="docs-h2">Go Daemon Packages (<code>daemon/internal/</code>)</h2>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr><th>Package</th><th>Responsibility</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>store</code></td><td>SQLite WAL database, numbered migrations, monotonic <code>events</code> log, <code>idempotency_keys</code>.</td></tr>
+                <tr><td><code>runtime</code></td><td>Task execution engine, OpenAI-compatible or deterministic demo LLM, context budget, workspace tools.</td></tr>
+                <tr><td><code>policy</code></td><td>Canonical JSON, taint/<code>ASK</code> rules, auto-reviewer, <code>O(n+m)</code> in-memory secret redactor.</td></tr>
+                <tr><td><code>sandbox</code></td><td>Bubblewrap (<code>bwrap</code>) process isolation and coding CLI delegation with stripped env.</td></tr>
+                <tr><td><code>browser</code></td><td>Single-slot <code>browserd</code> supervisor, browser tools, and Teach-a-Task <code>SKILL.md</code> recorder.</td></tr>
+                <tr><td><code>tools</code></td><td>Dynamic MCP client manager, Open Connector setup, native GitHub and Gmail connectors.</td></tr>
+                <tr><td><code>ipc</code> / <code>transport</code></td><td>Unix socket NDJSON IPC, <code>/v1/ws</code> Noise_IK, <code>/v1/web/ws</code> cookie auth, <code>/healthz</code>, <code>/readyz</code>.</td></tr>
+                <tr><td><code>autonomy</code></td><td>Cron scheduler and autonomous routine runner.</td></tr>
+                <tr><td><code>vault</code></td><td>Encrypted on-disk secret store (<code>vault.enc</code>).</td></tr>
+                <tr><td><code>webui</code></td><td>Embedded Self-Hosted Web App (PWA) and <code>/docs</code> portal served via <code>go:embed</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2 class="docs-h2">Browser Worker (<code>browserd</code>)</h2>
+          <p class="docs-p"><code>browserd/main.py</code> wraps Camoucat + Playwright over strict NDJSON <code>stdin</code>/<code>stdout</code> (logs routed to <code>stderr</code>). It runs under a single-slot mutex in <code>locusd</code>, emits <code>0 FPS</code> when streaming is disabled, tags every DOM-bearing response with <code>"untrusted": true</code>, and pauses for human takeover on login/CAPTCHA gates.</p>
+
+          <h2 class="docs-h2">Task Lifecycle</h2>
+          <div class="docs-code-card">
+            <div class="docs-code-head"><span>state transitions — task.state</span></div>
+            <pre class="docs-pre"><code>queued -> running -> completed
+                  -> failed
+                  -> cancelled
+                  -> waiting_approval -> running (allow_once / always_allow)
+                                      -> cancelled (reject)
+                  -> waiting_takeover -> running (after human browser handoff)</code></pre>
+          </div>
+        </article>
+
+        <!-- SECTION 5: DEPLOYMENT -->
+        <article class="docs-article" id="deployment" data-active="false">
+          <p class="docs-eyebrow">docs / deployment</p>
+          <h1 class="docs-h1">Deployment Guide (Debian 13)</h1>
+          <p class="docs-lead">Locus ships with an idempotent installer (<code>deploy/install.sh</code>) and hardened systemd unit (<code>deploy/locusd.service</code>).</p>
+
+          <h2 class="docs-h2">Automated Install</h2>
+          <div class="docs-code-card">
+            <div class="docs-code-head">
+              <span>bash — Debian 13</span>
+              <button type="button" class="lp-btn lp-btn-ghost lp-btn-xs" data-docs-copy="docs-deploy-cmd">Copy</button>
+            </div>
+            <pre class="docs-pre" id="docs-deploy-cmd"><code>sudo bash deploy/install.sh
+sudo systemctl start locusd.service
+sudo -u locus /usr/local/bin/locus pair --db /var/lib/locus/locus.db --transport wss://&lt;host&gt;/v1/ws</code></pre>
+          </div>
+
+          <h2 class="docs-h2">Key Environment Variables (<code>/etc/locus/locus.env</code>)</h2>
+          <div class="docs-code-card">
+            <div class="docs-code-head"><span>env — root:locus (0640)</span></div>
+            <pre class="docs-pre"><code># LLM backend (leave unset for deterministic demo mode)
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_API_KEY=
+
+# Primary MCP Gateway (Open Connector)
+OPEN_CONNECTOR_MCP_URL=https://api.openconnector.dev/mcp
+OPEN_CONNECTOR_API_KEY=
+
+# Web PWA &amp; WebSocket listener
+LOCUS_LISTEN=127.0.0.1:8787
+
+# Optional zero-payload UnifiedPush / ntfy wake-up ping
+LOCUS_NOTIFY_URL=</code></pre>
+          </div>
+
+          <h2 class="docs-h2">Installed Paths</h2>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr><th>Path</th><th>Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>/usr/local/bin/locus</code></td><td>Static daemon &amp; CLI binary</td></tr>
+                <tr><td><code>/opt/locus/browserd/main.py</code></td><td>Camoucat + Playwright NDJSON worker</td></tr>
+                <tr><td><code>/var/lib/locus/locus.db</code></td><td>SQLite WAL database</td></tr>
+                <tr><td><code>/var/lib/locus/vault.enc</code></td><td>Encrypted secret vault</td></tr>
+                <tr><td><code>/run/locus/locusd.sock</code></td><td>Local IPC Unix domain socket (<code>0600</code>)</td></tr>
+                <tr><td><code>/etc/locus/locus.env</code></td><td>Daemon secrets (<code>root:locus</code>, <code>0640</code>)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </div>
+  </main>
+
+  <div class="docs-live-status" id="docs-live-status" role="status" aria-live="polite"></div>
+  <script src="/docs.js"></script>
+</body>
+</html>

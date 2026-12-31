@@ -6,18 +6,20 @@
   <meta name="color-scheme" content="dark">
   <script src="/theme.js"></script>
   <meta name="theme-color" content="#000000">
+  <meta name="description" content="Locus (locus.v1) — Self-hosted, zero-trust AI agent daemon and companion control plane built in Go, Python, and vanilla Web standards.">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Locus — Threads</title>
+  <title>Locus — Self-Hosted Zero-Trust AI Agent Daemon</title>
   <link rel="icon" type="image/svg+xml" href="/locus-logo.svg">
   <link rel="apple-touch-icon" href="/locus-logo.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body data-surface="loading">
   <a href="#main-content" class="skip-link">Skip to main content</a>
 
-  <!-- Boot Sequence Overlay (real daemon probes, skippable) -->
+  <!-- Boot Sequence Overlay (real daemon probes, skippable / replayable from Ctrl+K) -->
   <div class="boot-overlay" id="boot-screen" role="status" aria-live="polite" hidden>
     <div class="term-frame term-frame-hero boot-frame">
       <div class="frame-head">
@@ -42,9 +44,523 @@
     </div>
   </div>
 
-  <!-- Unauthenticated Pairing Screen -->
+  <!-- ===================================================================== -->
+  <!-- PART 1: LOCUS LANDING PAGE (PRECISION TERMINAL SCHEMATIC · BLACK/ORANGE)-->
+  <!-- ===================================================================== -->
+  <div class="landing-page" id="landing-screen" hidden>
+    <!-- Header (compact terminal bar, docks with solid scrim on scroll) -->
+    <header class="lp-header" id="lp-header">
+      <div class="lp-nav-shell">
+        <a href="#hero" class="lp-brand" aria-label="Locus home">
+          <img src="/locus-logo.svg" class="lp-logo" width="22" height="22" alt="" aria-hidden="true">
+          <span>Locus</span>
+          <span class="lp-brand-ver mono">v1</span>
+        </a>
+        <nav class="lp-nav-links" aria-label="Primary">
+          <a href="#how-it-works">Pipeline</a>
+          <a href="#commands">CLI</a>
+          <a href="#capabilities">Subsystems</a>
+          <a href="#security">Security</a>
+          <a href="/docs">Docs</a>
+        </nav>
+        <div class="lp-nav-actions">
+          <a class="lp-btn lp-btn-ghost lp-hide-sm" href="https://github.com/mevarx/Locus" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <button type="button" class="lp-btn lp-btn-white" id="btn-landing-signin">Sign in</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="landing-main" class="lp-main">
+      <div class="lp-rails">
+        <!-- SECTION 1: ASYMMETRIC SPLIT HERO (LEFT COPY / RIGHT LIVE INSPECTOR) -->
+        <section class="lp-section lp-hero" id="hero" aria-labelledby="hero-title">
+          <div class="lp-hero-split">
+            <div class="lp-hero-copy">
+              <p class="lp-eyebrow mono">
+                <span class="lp-eyebrow-dot" aria-hidden="true"></span>
+                <span>SELF-HOSTED · AGPL-3.0 · GO + SQLITE + BWRAP</span>
+              </p>
+
+              <h1 id="hero-title" class="lp-h1">
+                Zero-trust agent daemon
+                <span class="lp-accent">that keeps your keys.</span>
+              </h1>
+
+              <p class="lp-lead">
+                One static Go binary runs 24/7 on your machine, isolating <code>bwrap</code> commands,
+                <code>browserd</code>, and MCP tools. Child processes see zero host secrets, and risky actions pause for you.
+              </p>
+
+              <div class="lp-hero-ctas">
+                <button type="button" class="lp-btn lp-btn-white lp-btn-lg" id="btn-hero-signin">Sign in</button>
+                <a class="lp-btn lp-btn-accent lp-btn-lg" href="/docs">Read docs →</a>
+                <a class="lp-link-plain" href="https://github.com/mevarx/Locus" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+              </div>
+
+              <div class="lp-quickbar">
+                <span class="lp-pg-prompt" aria-hidden="true">$</span>
+                <code class="lp-quick-cmd" id="lp-quick-cmd">./bin/locus serve --listen 127.0.0.1:8787</code>
+                <button type="button" class="lp-btn lp-btn-ghost lp-btn-xs" data-copy-target="lp-quick-cmd">Copy</button>
+              </div>
+            </div>
+
+            <!-- Right: Sharp CNC-reticle live runtime inspector (matches real Locus dashboard) -->
+            <div class="lp-cnc-frame lp-inspector">
+              <div class="lp-term-head">
+                <span class="lp-term-marker" aria-hidden="true">▪</span>
+                <span class="lp-term-title mono">LOCUSD // LIVE INSPECTOR</span>
+                <span class="lp-term-rule" aria-hidden="true"></span>
+                <span class="lp-term-meta mono">locus.v1</span>
+              </div>
+
+              <div class="lp-pg-tabs" id="lp-pg-tabs" role="tablist" aria-label="Locus runtime preview">
+                <button type="button" class="lp-pg-tab" role="tab" aria-selected="true" data-pg-tab="sandbox">Sandbox</button>
+                <button type="button" class="lp-pg-tab" role="tab" aria-selected="false" data-pg-tab="taint">Taint</button>
+                <button type="button" class="lp-pg-tab" role="tab" aria-selected="false" data-pg-tab="browser">Browser</button>
+                <button type="button" class="lp-pg-tab" role="tab" aria-selected="false" data-pg-tab="mcp">MCP</button>
+                <button type="button" class="lp-pg-tab" role="tab" aria-selected="false" data-pg-tab="vault">Vault</button>
+              </div>
+
+              <div class="lp-pg-body">
+                <div class="lp-pg-cmd-row">
+                  <span class="lp-pg-prompt" aria-hidden="true">$</span>
+                  <span class="lp-pg-cmd mono" id="lp-pg-cmd">bwrap --unshare-all --ro-bind / / --tmpfs /tmp</span><span class="lp-cursor" aria-hidden="true"></span>
+                  <button type="button" class="lp-pg-arrow" id="lp-pg-copy" aria-label="Copy command" title="Copy command">⧉</button>
+                </div>
+                <pre class="lp-pg-out mono" id="lp-pg-out">env:      stripped (0 host secrets inherited)
+network:  disabled unless explicitly approved
+timeout:  isolated subprocess under locusd</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 2: NUMBERED INVARIANT RIBBON -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <section class="lp-section lp-strip-section" aria-label="Core invariants">
+          <div class="lp-inv-grid">
+            <div class="lp-inv-cell">
+              <span class="lp-inv-num mono">01</span>
+              <span class="lp-inv-label">Zero agent frameworks</span>
+            </div>
+            <div class="lp-inv-cell">
+              <span class="lp-inv-num mono">02</span>
+              <span class="lp-inv-label">0 host secrets in children</span>
+            </div>
+            <div class="lp-inv-cell">
+              <span class="lp-inv-num mono">03</span>
+              <span class="lp-inv-label">Taint forces ASK in Go</span>
+            </div>
+            <div class="lp-inv-cell">
+              <span class="lp-inv-num mono">04</span>
+              <span class="lp-inv-label">&le; 1.5 GiB steady RAM</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 3: PIPELINE & TAINT TRACE -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <section class="lp-section" id="how-it-works" aria-labelledby="how-title">
+          <div class="lp-sec-head">
+            <p class="lp-eyebrow mono">PIPELINE // TAINT ESCALATION</p>
+            <h2 id="how-title" class="lp-h2">
+              Every task,
+              <span class="lp-accent">isolated by default.</span>
+            </h2>
+            <p class="lp-sec-lead">
+              Untrusted pages, emails, and webhooks taint the task deterministically in Go code.
+              Side effects pause automatically until you decide.
+            </p>
+          </div>
+
+          <div class="lp-pipeline-grid">
+            <div class="lp-card-outer">
+              <div class="lp-card-inner lp-metric-card">
+                <div class="lp-metric-val tabular mono">0</div>
+                <p class="lp-metric-desc">Host secrets passed to child processes. <code>bwrap</code>, <code>browserd</code>, and coding CLIs run with a stripped environment.</p>
+              </div>
+            </div>
+
+            <div class="lp-card-outer">
+              <div class="lp-card-inner lp-trace-card">
+                <div class="lp-term-head lp-term-head-tight">
+                  <span class="lp-term-marker" aria-hidden="true">▪</span>
+                  <span class="lp-term-title mono">TASK TRACE // TAINTED RUN</span>
+                  <span class="lp-term-rule" aria-hidden="true"></span>
+                  <span class="lp-term-meta mono">ASK</span>
+                </div>
+                <div class="lp-trace-border">
+                  <div class="lp-trace-row">
+                    <span class="lp-trace-t tabular">0.0s</span>
+                    <span class="lp-trace-dot lp-trace-dot-ok" aria-hidden="true"></span>
+                    <span class="lp-trace-label">Task entered locusd</span>
+                    <span class="lp-trace-meta mono">SQLite WAL</span>
+                  </div>
+                  <div class="lp-trace-row">
+                    <span class="lp-trace-t tabular">0.4s</span>
+                    <span class="lp-trace-dot lp-trace-dot-ring" aria-hidden="true"></span>
+                    <span class="lp-trace-label">Read external web page</span>
+                    <span class="lp-trace-meta mono">untrusted: true</span>
+                  </div>
+                  <div class="lp-trace-row">
+                    <span class="lp-trace-t tabular">0.4s</span>
+                    <span class="lp-trace-dot lp-trace-dot-danger" aria-hidden="true"></span>
+                    <span class="lp-trace-label">Taint escalated in policy engine</span>
+                    <span class="lp-trace-meta mono">tasks.tainted = 1</span>
+                  </div>
+                  <div class="lp-trace-row">
+                    <span class="lp-trace-t tabular">0.9s</span>
+                    <span class="lp-trace-dot lp-trace-dot-accent" aria-hidden="true"></span>
+                    <span class="lp-trace-label">External side effect intercepted</span>
+                    <span class="lp-trace-meta mono">git.push → ASK</span>
+                  </div>
+                  <div class="lp-trace-row lp-trace-row-last">
+                    <span class="lp-trace-t tabular">1.2s</span>
+                    <span class="lp-trace-dot lp-trace-dot-accent" aria-hidden="true"></span>
+                    <span class="lp-trace-label">Idempotency key recorded</span>
+                    <span class="lp-trace-meta mono">SHA-256 · replay-safe</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="lp-three-grid">
+            <div class="lp-card-outer">
+              <div class="lp-card-inner">
+                <h3 class="lp-card-h3">Stripped subprocess env</h3>
+                <p class="lp-card-p">Only <code>locusd</code> reads API keys, OAuth tokens, and <code>vault.enc</code>. Sandboxed commands never see host credentials.</p>
+              </div>
+            </div>
+            <div class="lp-card-outer">
+              <div class="lp-card-inner">
+                <h3 class="lp-card-h3">Deterministic taint gate</h3>
+                <p class="lp-card-p">Once untrusted input arrives, external side effects like <code>git.push</code>, PR creation, or mail send force <code>ASK</code> in Go.</p>
+              </div>
+            </div>
+            <div class="lp-card-outer">
+              <div class="lp-card-inner">
+                <h3 class="lp-card-h3">Idempotent execution</h3>
+                <p class="lp-card-p">Every tool side effect hashes task, step, tool name, and canonical args with SHA-256 so retries return cached results.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 4: INTERACTIVE CLI EXPLORER (SHARP LOCUS TERMINAL CHROME) -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <section class="lp-section" id="commands" aria-labelledby="cmd-title">
+          <div class="lp-sec-head">
+            <p class="lp-eyebrow mono">CONTROL PLANE // CLI</p>
+            <h2 id="cmd-title" class="lp-h2">
+              One binary,
+              <span class="lp-accent">full control plane.</span>
+            </h2>
+            <p class="lp-sec-lead">
+              Build from source with Go 1.26+. Run the daemon 24/7 over Unix socket IPC, the terminal UI, or the embedded web app.
+            </p>
+          </div>
+
+          <div class="lp-explorer">
+            <div class="lp-explorer-tabs" id="lp-cmd-tabs" role="tablist" aria-label="Locus CLI commands">
+              <button type="button" class="lp-exp-tab" role="tab" aria-selected="true" data-cmd-tab="serve">
+                <span class="lp-exp-title">Build &amp; serve</span>
+                <span class="lp-exp-sub">Compile locus and start the daemon with the embedded web app.</span>
+              </button>
+              <button type="button" class="lp-exp-tab" role="tab" aria-selected="false" data-cmd-tab="pair">
+                <span class="lp-exp-title">Pair browser</span>
+                <span class="lp-exp-sub">Mint a single-use 120s token for HttpOnly session auth.</span>
+              </button>
+              <button type="button" class="lp-exp-tab" role="tab" aria-selected="false" data-cmd-tab="doctor">
+                <span class="lp-exp-title">Doctor check</span>
+                <span class="lp-exp-sub">Inspect sandbox, browserd, database, and vault readiness.</span>
+              </button>
+              <button type="button" class="lp-exp-tab" role="tab" aria-selected="false" data-cmd-tab="tui">
+                <span class="lp-exp-title">Run TUI</span>
+                <span class="lp-exp-sub">Attach the Bubble Tea terminal client over local IPC.</span>
+              </button>
+              <button type="button" class="lp-exp-tab" role="tab" aria-selected="false" data-cmd-tab="vault">
+                <span class="lp-exp-title">Vault &amp; devices</span>
+                <span class="lp-exp-sub">Manage encrypted secrets and paired remote devices.</span>
+              </button>
+            </div>
+
+            <div class="lp-cnc-frame lp-code-shell">
+              <div class="lp-term-head">
+                <span class="lp-term-marker" aria-hidden="true">▪</span>
+                <span class="lp-term-title mono" id="lp-code-label">Build &amp; serve</span>
+                <span class="lp-term-rule" aria-hidden="true"></span>
+                <button type="button" class="lp-btn lp-btn-ghost lp-btn-xs" id="lp-code-copy">Copy</button>
+              </div>
+              <pre class="lp-code-pre mono" id="lp-code-pre"><code>cd daemon
+go test ./...
+go build -o ../bin/locus ./cmd/locus
+./bin/locus serve --listen 127.0.0.1:8787
+
+# locusd web &amp; ws listening addr=127.0.0.1:8787
+# socket mode=0600  db=SQLite WAL  vault=vault.enc</code></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 5: LIVE ASCII SUBSYSTEMS BENTO -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <section class="lp-section" id="capabilities" aria-labelledby="cap-title">
+          <div class="lp-sec-head">
+            <p class="lp-eyebrow mono">SUBSYSTEMS // LIVE ASCII</p>
+            <h2 id="cap-title" class="lp-h2">
+              Four workers,
+              <span class="lp-accent">one daemon.</span>
+            </h2>
+            <p class="lp-sec-lead">
+              Disconnecting a browser, TUI, or mobile client never pauses or cancels running tasks, routines, or watchers.
+            </p>
+          </div>
+
+          <div class="lp-bento-grid">
+            <article class="lp-card-outer">
+              <div class="lp-card-inner lp-bento-card">
+                <div class="lp-bento-top">
+                  <h3 class="lp-bento-h3">Sandbox</h3>
+                  <a class="lp-btn lp-btn-accent lp-btn-xs" href="/docs#architecture">Docs ↗</a>
+                </div>
+                <p class="lp-card-p">Isolated command execution via Bubblewrap (<code>bwrap</code>) with stripped environment variables and strict resource bounds.</p>
+                <div class="lp-tag-row">
+                  <span class="lp-chip mono">bwrap</span>
+                  <span class="lp-chip mono">0 host secrets</span>
+                  <span class="lp-chip mono">MemoryMax=1536M</span>
+                </div>
+                <div class="lp-dot-box lp-ascii-box">
+                  <pre class="lp-ascii-art" id="lp-ascii-sandbox" aria-hidden="true"></pre>
+                </div>
+              </div>
+            </article>
+
+            <article class="lp-card-outer">
+              <div class="lp-card-inner lp-bento-card">
+                <div class="lp-bento-top">
+                  <h3 class="lp-bento-h3">Browser</h3>
+                  <a class="lp-btn lp-btn-accent lp-btn-xs" href="/docs#architecture">Docs ↗</a>
+                </div>
+                <p class="lp-card-p">Single-slot Python <code>browserd</code> worker wrapping Camoucat + Playwright over NDJSON stdio. Emits 0 FPS when idle.</p>
+                <div class="lp-tag-row">
+                  <span class="lp-chip mono">untrusted: true</span>
+                  <span class="lp-chip mono">0 FPS idle</span>
+                  <span class="lp-chip mono">Teach-a-Task</span>
+                </div>
+                <div class="lp-dot-box lp-ascii-box">
+                  <pre class="lp-ascii-art" id="lp-ascii-browser" aria-hidden="true"></pre>
+                </div>
+              </div>
+            </article>
+
+            <article class="lp-card-outer">
+              <div class="lp-card-inner lp-bento-card">
+                <div class="lp-bento-top">
+                  <h3 class="lp-bento-h3">MCP Gateway</h3>
+                  <a class="lp-btn lp-btn-accent lp-btn-xs" href="/docs#protocol">Spec ↗</a>
+                </div>
+                <p class="lp-card-p">Streamable HTTP MCP integration with Open Connector, lazy local BM25 tool discovery, and policy-gated write calls.</p>
+                <div class="lp-tag-row">
+                  <span class="lp-chip mono">Open Connector</span>
+                  <span class="lp-chip mono">BM25 tools.search</span>
+                  <span class="lp-chip mono">ARG repair</span>
+                </div>
+                <div class="lp-dot-box lp-ascii-box">
+                  <pre class="lp-ascii-art" id="lp-ascii-mcp" aria-hidden="true"></pre>
+                </div>
+              </div>
+            </article>
+
+            <article class="lp-card-outer">
+              <div class="lp-card-inner lp-bento-card">
+                <div class="lp-bento-top">
+                  <h3 class="lp-bento-h3">Companion PWA</h3>
+                  <a class="lp-btn lp-btn-accent lp-btn-xs" href="/docs#deployment">Deploy ↗</a>
+                </div>
+                <p class="lp-card-p">Embedded web app with passkeys, same-origin WebSocket sessions, Noise_IK E2EE option, and zero external CDNs.</p>
+                <div class="lp-tag-row">
+                  <span class="lp-chip mono">go:embed</span>
+                  <span class="lp-chip mono">Strict CSP</span>
+                  <span class="lp-chip mono">Offline-first</span>
+                </div>
+                <div class="lp-dot-box lp-ascii-box">
+                  <pre class="lp-ascii-art lp-ascii-art-wide" id="lp-ascii-pwa" aria-hidden="true"></pre>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- SECTION 6: SECURITY MODEL -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <section class="lp-section" id="security" aria-labelledby="sec-title">
+          <div class="lp-sec-head lp-sec-head-row">
+            <div>
+              <p class="lp-eyebrow mono">THREAT MODEL // OWNER-ONLY</p>
+              <h2 id="sec-title" class="lp-h2">
+                Built for
+                <span class="lp-accent">one owner.</span>
+              </h2>
+            </div>
+            <a class="lp-btn lp-btn-accent" href="/docs#security">Security docs →</a>
+          </div>
+
+          <div class="lp-three-grid">
+            <div class="lp-card-outer">
+              <div class="lp-card-inner lp-sec-card">
+                <span class="lp-sec-code mono">01 // VAULT</span>
+                <h3 class="lp-card-h3">Secret isolation</h3>
+                <p class="lp-card-p">Secrets live encrypted in <code>vault.enc</code> and are scrubbed in memory before logs or model context. Secret forms bypass LLM transcripts.</p>
+                <a class="lp-link-plain" href="/docs#security">How vault works →</a>
+              </div>
+            </div>
+            <div class="lp-card-outer">
+              <div class="lp-card-inner lp-sec-card">
+                <span class="lp-sec-code mono">02 // POLICY</span>
+                <h3 class="lp-card-h3">Policy &amp; taint gates</h3>
+                <p class="lp-card-p">Approval modes control what auto-runs, and tainted tasks always force <code>ASK</code> on external side effects inside deterministic Go code.</p>
+                <a class="lp-link-plain" href="/docs#protocol">Read locus.v1 →</a>
+              </div>
+            </div>
+            <div class="lp-card-outer">
+              <div class="lp-card-inner lp-sec-card">
+                <span class="lp-sec-code mono">03 // FOOTPRINT</span>
+                <h3 class="lp-card-h3">No framework bloat</h3>
+                <p class="lp-card-p">Zero LangChain, ZeroClaw, OpenClaw, or Docker-in-Docker. Ships as a compact Go binary designed for steady-state RAM under 1.5 GiB.</p>
+                <a class="lp-link-plain" href="/docs#deployment">Deployment guide →</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 7: INSTALL & PAIRING CHECKLIST -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <section class="lp-section lp-cta-section" id="install" aria-labelledby="install-title">
+          <div class="lp-install-grid">
+            <div class="lp-install-left">
+              <p class="lp-eyebrow mono">QUICK START // GO 1.26+</p>
+              <h2 id="install-title" class="lp-h2">
+                Run Locus on
+                <span class="lp-accent">your machine.</span>
+              </h2>
+              <div class="lp-cnc-frame">
+                <div class="lp-term-head">
+                  <span class="lp-term-marker" aria-hidden="true">▪</span>
+                  <span class="lp-term-title mono">BASH // INSTALL</span>
+                  <span class="lp-term-rule" aria-hidden="true"></span>
+                  <button type="button" class="lp-btn lp-btn-ghost lp-btn-xs" id="btn-copy-install" data-copy-target="install-cmd">Copy</button>
+                </div>
+                <pre class="code-block install-pre" id="install-cmd"><code>cd daemon
+go test ./...
+go build -o ../bin/locus ./cmd/locus
+./bin/locus serve --listen 127.0.0.1:8787</code></pre>
+              </div>
+            </div>
+
+            <div class="lp-card-outer">
+              <div class="lp-card-inner lp-steps-card">
+                <div class="lp-term-head lp-term-head-tight">
+                  <span class="lp-term-marker" aria-hidden="true">▪</span>
+                  <span class="lp-term-title mono">PAIRING // 120s TTL</span>
+                  <span class="lp-term-rule" aria-hidden="true"></span>
+                </div>
+                <ol class="lp-pair-list">
+                  <li>
+                    <span class="lp-step-idx mono">01</span>
+                    <div><strong>Start the daemon</strong> — listens on <code>127.0.0.1:8787</code> with SQLite WAL and embedded PWA.</div>
+                  </li>
+                  <li>
+                    <span class="lp-step-idx mono">02</span>
+                    <div><strong>Mint a token</strong> — run <code>./bin/locus pair</code> (single-use, expires in 120s).</div>
+                  </li>
+                  <li>
+                    <span class="lp-step-idx mono">03</span>
+                    <div><strong>Link &amp; lock down</strong> — sign in below, then enroll a Passkey (WebAuthn).</div>
+                  </li>
+                </ol>
+                <div class="lp-hero-ctas">
+                  <button type="button" class="lp-btn lp-btn-white" id="btn-cta-signin">Sign in</button>
+                  <a class="lp-btn lp-btn-ghost" href="/docs#deployment">Debian install →</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- FOOTER (clean schematic index, no giant dot-matrix clone) -->
+        <div class="lp-divider" aria-hidden="true">
+          <span class="lp-cross-l">+</span>
+          <span class="lp-cross-r">+</span>
+        </div>
+        <footer class="lp-footer">
+          <div class="lp-footer-grid">
+            <div class="lp-footer-col">
+              <div class="lp-footer-brand">
+                <img src="/locus-logo.svg" width="20" height="20" alt="" aria-hidden="true">
+                <span>Locus</span>
+                <span class="lp-brand-ver mono">locus.v1</span>
+              </div>
+              <p class="lp-muted-sm">Self-hosted, zero-trust AI agent daemon and companion control plane.</p>
+              <span class="lp-license-chip">AGPL-3.0</span>
+            </div>
+            <div class="lp-footer-col">
+              <div class="lp-col-title mono">RUNTIME</div>
+              <a href="#how-it-works">Taint pipeline</a>
+              <a href="#capabilities">bwrap sandbox</a>
+              <a href="#capabilities">browserd worker</a>
+              <a href="#capabilities">MCP gateway</a>
+            </div>
+            <div class="lp-footer-col">
+              <div class="lp-col-title mono">DOCS</div>
+              <a href="/docs#readme">Overview</a>
+              <a href="/docs#protocol">Protocol (locus.v1)</a>
+              <a href="/docs#security">Security model</a>
+              <a href="/docs#architecture">Architecture</a>
+              <a href="/docs#deployment">Deployment</a>
+            </div>
+            <div class="lp-footer-col">
+              <div class="lp-col-title mono">PROJECT</div>
+              <a href="https://github.com/mevarx/Locus" target="_blank" rel="noopener noreferrer">GitHub</a>
+              <a href="#commands">CLI commands</a>
+              <a href="#install">Quick start</a>
+              <button type="button" class="lp-footer-signin" id="btn-footer-signin">Sign in</button>
+            </div>
+          </div>
+
+          <div class="lp-footer-bottom">
+            <span class="mono lp-footer-sig">LOCUS // locus.v1 · ZERO-TRUST DAEMON</span>
+            <button type="button" class="lp-btn lp-btn-ghost lp-btn-xs" id="btn-lp-motion-toggle" aria-pressed="false">Pause motion</button>
+          </div>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- PART 2: OWNER-ONLY SIGN-IN SCREEN (PASSKEY + PAIR_TOKEN)              -->
+  <!-- ===================================================================== -->
   <section class="pair-screen" id="pair-screen" aria-labelledby="pair-screen-title" hidden>
-    <div class="pair-corner">
+    <div class="signin-topbar">
+      <button type="button" class="btn btn-sm" id="btn-pair-back">Back to overview</button>
       <button type="button" class="btn btn-sm" id="btn-pair-theme" role="switch" aria-checked="true" aria-label="Toggle dark mode">
         <span class="theme-label-text">THEME: DARK</span>
       </button>
@@ -53,52 +569,95 @@
     <div class="term-frame term-frame-hero pair-frame">
       <div class="frame-head">
         <span class="frame-marker accent" aria-hidden="true">▪</span>
-        <span class="frame-title">LOCUS // SESSION AUTHENTICATION</span>
+        <span class="frame-title">LOCUS // OWNER AUTHENTICATION</span>
         <span class="frame-rule" aria-hidden="true"></span>
         <span class="frame-meta">locus.v1</span>
       </div>
       <div class="frame-body stack-md">
-        <pre class="ascii-logo" aria-hidden="true">██╗      ██████╗  ██████╗██╗   ██╗███████╗
-██║     ██╔═══██╗██╔════╝██║   ██║██╔════╝
-██║     ██║   ██║██║     ██║   ██║███████╗
-██║     ██║   ██║██║     ██║   ██║╚════██║
-███████╗╚██████╔╝╚██████╗╚██████╔╝███████║
-╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚══════╝</pre>
-
-        <div class="pair-heading">
-          <h1 id="pair-screen-title">Pair this browser</h1>
-          <p class="muted">Run <code>locus pair</code> on your host and paste the 120-second single-use token or full JSON payload below.</p>
+        <div class="signin-head-row">
+          <div class="stack-xs">
+            <h1 id="pair-screen-title" class="signin-title">Sign in to Locus</h1>
+            <p class="muted">Each instance belongs to its owner. There is no email, password, social login, or public sign-up—authenticate with a registered Passkey or a single-use 120-second <code>pair_token</code>.</p>
+          </div>
+          <pre class="signin-ascii-cube" id="signin-ascii-cube" aria-hidden="true"></pre>
         </div>
 
-        <form id="pair-screen-form" class="stack-sm" autocomplete="off">
-          <div class="field">
-            <label for="ps-device-name">DEVICE_LABEL</label>
-            <input id="ps-device-name" name="device_name" type="text" value="Web Browser" placeholder="e.g. ThinkPad Chrome" enterkeyhint="next">
+        <div class="auth-grid">
+          <!-- Method A: Returning Owner (Passkey) -->
+          <div class="term-frame auth-card">
+            <div class="frame-head">
+              <span class="frame-marker ok" aria-hidden="true">▪</span>
+              <h2 class="frame-title">PASSKEY (WEBAUTHN)</h2>
+              <span class="frame-rule" aria-hidden="true"></span>
+              <span class="frame-meta">returning</span>
+            </div>
+            <div class="frame-body stack-sm auth-card-body">
+              <p class="muted">Use a hardware key or platform authenticator already registered on this daemon. Only public keys are stored.</p>
+              <p class="alert-inline" id="ps-passkey-error" role="alert" hidden></p>
+              <div class="row-actions auth-card-foot">
+                <button type="button" class="btn btn-primary" id="ps-passkey-login">
+                  <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
+                  <span class="btn-label">Sign in with Passkey</span>
+                </button>
+              </div>
+              <p class="muted auth-hint" id="ps-passkey-support-note">No passkey yet? Pair this browser first using the <code>locus pair</code> flow—you'll be offered to add a passkey right after sign-in.</p>
+            </div>
           </div>
-          <div class="field">
-            <label for="ps-token-input">PAIR_TOKEN_OR_JSON</label>
-            <textarea id="ps-token-input" name="pair_token" rows="3" required autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder='Paste pair_token or {"v":"locus.v1","pair_token":"…"}'></textarea>
+
+          <!-- Method B: First-Time Browser (120s pair_token) -->
+          <div class="term-frame auth-card">
+            <div class="frame-head">
+              <span class="frame-marker accent" aria-hidden="true">▪</span>
+              <h2 class="frame-title">PAIR NEW BROWSER</h2>
+              <span class="frame-rule" aria-hidden="true"></span>
+              <span class="frame-meta">120s TTL</span>
+            </div>
+            <div class="frame-body stack-sm">
+              <ol class="pair-steps">
+                <li>
+                  <span>Run on your host machine:</span>
+                  <div class="inline-cmd-row">
+                    <code id="ps-pair-cmd">./bin/locus pair</code>
+                    <button type="button" class="btn btn-xs" id="ps-copy-pair-cmd" data-copy-target="ps-pair-cmd">Copy</button>
+                  </div>
+                </li>
+                <li><span>Copy the printed <code>pair_token</code> or full JSON payload (valid 120 seconds, single use).</span></li>
+                <li><span>Paste it below to issue an <code>HttpOnly; SameSite=Strict</code> session cookie.</span></li>
+              </ol>
+
+              <form id="pair-screen-form" class="stack-sm" autocomplete="off">
+                <div class="field">
+                  <label for="ps-device-name">DEVICE_LABEL</label>
+                  <input id="ps-device-name" name="device_name" type="text" value="Web Browser" placeholder="e.g. ThinkPad Chrome" enterkeyhint="next">
+                </div>
+                <div class="field">
+                  <label for="ps-token-input">PAIR_TOKEN_OR_JSON</label>
+                  <textarea id="ps-token-input" name="pair_token" rows="3" required autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder='Paste pair_token or {"v":"locus.v1","pair_token":"…"}'></textarea>
+                </div>
+                <p class="alert-inline" id="ps-error" role="alert" hidden></p>
+                <div class="row-actions">
+                  <button type="submit" class="btn btn-primary" id="ps-submit">
+                    <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
+                    <span class="btn-label">Pair &amp; sign in</span>
+                  </button>
+                  <button type="button" class="btn" id="ps-check-health">Re-check daemon</button>
+                </div>
+              </form>
+            </div>
           </div>
-          <p class="alert-inline" id="ps-error" role="alert" hidden></p>
-          <div class="row-actions">
-            <button type="submit" class="btn btn-primary" id="ps-submit">
-              <span class="ascii-spin" aria-hidden="true" hidden>⠋</span>
-              <span class="btn-label">Authenticate session</span>
-            </button>
-            <button type="button" class="btn" id="ps-passkey-login">Sign in with Passkey</button>
-            <button type="button" class="btn" id="ps-check-health">Re-check daemon</button>
-          </div>
-        </form>
+        </div>
 
         <div class="pair-health-strip" id="pair-health-strip">
           <span class="tabular" id="ps-health-text">daemon: probing…</span>
-          <span class="muted">HttpOnly · SameSite=Strict</span>
+          <span class="muted">HttpOnly · SameSite=Strict · Zero secrets in localStorage</span>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Authenticated Control Room Shell -->
+  <!-- ===================================================================== -->
+  <!-- PART 3: AUTHENTICATED CONTROL ROOM DASHBOARD                          -->
+  <!-- ===================================================================== -->
   <div class="app-shell" id="app-shell" hidden>
     <!-- Desktop Left Rail / Mobile Bottom Bar -->
     <nav class="nav-rail" aria-label="Primary navigation">
@@ -155,6 +714,7 @@
         <button type="button" class="btn btn-sm nav-theme-btn" id="btn-theme-toggle" role="switch" aria-checked="true" aria-label="Toggle dark mode">
           <span class="theme-label-text">THEME: DARK</span>
         </button>
+        <button type="button" class="btn btn-sm nav-logout-btn" id="btn-nav-logout">Sign out</button>
       </div>
     </nav>
 
@@ -217,7 +777,7 @@
       <div class="banner-alert" id="error-banner" role="alert" hidden></div>
 
       <main class="main-content" id="main-content" tabindex="-1">
-        <!-- View 1: Threads (Start Screen / Messages + Collapsible Live Task Rail) -->
+        <!-- View 1: Threads (Home Overview / Messages + Collapsible Live Task Rail) -->
         <section class="view view-threads" id="view-threads" role="tabpanel" data-view="threads">
           <div class="threads-layout no-tasks" id="threads-layout">
             <div class="threads-main">
@@ -242,12 +802,29 @@
               </div>
 
               <div class="threads-scroll" id="threads-scroll" aria-live="polite">
-                <!-- Useful Control Room Start Screen (replaces empty box when no messages) -->
+                <!-- Home Overview / Start Screen -->
                 <div class="start-screen" id="threads-start">
+                  <!-- First-time Passkey Onboarding Banner (shown after pair_token login when 0 passkeys exist) -->
+                  <div class="term-frame passkey-onboard-banner" id="passkey-onboard-banner" hidden>
+                    <div class="frame-head">
+                      <span class="frame-marker ok" aria-hidden="true">▪</span>
+                      <span class="frame-title">BROWSER PAIRED // ADD A PASSKEY</span>
+                      <span class="frame-rule" aria-hidden="true"></span>
+                      <span class="frame-meta">optional</span>
+                    </div>
+                    <div class="frame-body onboard-row">
+                      <p class="muted">Save a WebAuthn passkey on this device so future sign-ins don't require running <code>locus pair</code>.</p>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-onboard-add-passkey">Add Passkey</button>
+                        <button type="button" class="btn btn-sm" id="btn-onboard-dismiss">Not now</button>
+                      </div>
+                    </div>
+                  </div>
+
                   <div class="term-frame term-frame-hero start-hero">
                     <div class="frame-head">
                       <span class="frame-marker accent" aria-hidden="true">▪</span>
-                      <span class="frame-title">LOCUS // TERMINAL CONTROL ROOM</span>
+                      <span class="frame-title">LOCUS // HOME OVERVIEW</span>
                       <span class="frame-rule" aria-hidden="true"></span>
                       <span class="frame-meta tabular" id="start-llm-meta">llm: --</span>
                     </div>
@@ -261,6 +838,13 @@
 ╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚══════╝</pre>
                         <p class="muted start-tagline">Zero-trust autonomous daemon. Tasks continue executing inside <code>locusd</code> even when this browser closes.</p>
                         <div class="start-status-list" id="start-status-list"></div>
+                        <div class="start-heap-strip" role="progressbar" id="start-heap-bar-wrap" aria-label="Daemon heap memory usage" aria-valuemin="0" aria-valuemax="1536" aria-valuenow="0">
+                          <div class="start-heap-meta">
+                            <span class="status-kv-k">HEAP GAUGE</span>
+                            <span class="status-kv-v tabular" id="start-heap-val">-- / 1536 MiB</span>
+                          </div>
+                          <div class="ascii-gauge ascii-gauge-compact" id="start-heap-gauge" aria-hidden="true"></div>
+                        </div>
                       </div>
                       <div class="start-map-col">
                         <div class="sub-label">LIVE SYSTEM MAP</div>
@@ -275,7 +859,7 @@
                     <div class="term-frame">
                       <div class="frame-head">
                         <span class="frame-marker" aria-hidden="true">▸</span>
-                        <h2 class="frame-title">OPERATIONS &amp; RECENT TASKS</h2>
+                        <h2 class="frame-title">PENDING APPROVALS &amp; RECENT TASKS</h2>
                         <span class="frame-rule" aria-hidden="true"></span>
                       </div>
                       <div class="frame-body stack-sm">
@@ -341,7 +925,7 @@
                   </div>
                 </form>
                 <div class="composer-hint">
-                  <span><kbd>Enter</kbd> dispatch · <kbd>Shift+Enter</kbd> newline · <kbd>1–4</kbd> switch views · <kbd>Ctrl+K</kbd> palette</span>
+                  <span><kbd>Enter</kbd> dispatch · <kbd>Shift+Enter</kbd> newline · <kbd>1–5</kbd> switch views · <kbd>Ctrl+K</kbd> palette</span>
                   <span>OFFLINE-FIRST DAEMON</span>
                 </div>
               </div>

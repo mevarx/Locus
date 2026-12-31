@@ -33,6 +33,13 @@ func Handler() http.Handler {
 			fileServer.ServeHTTP(w, r)
 			return
 		}
+		if clean == "/docs" || clean == "/docs/" || strings.HasPrefix(clean, "/docs/") {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/docs.html"
+			w.Header().Set("Cache-Control", "no-cache")
+			fileServer.ServeHTTP(w, r2)
+			return
+		}
 
 		// Ensure proper MIME type for web manifest.
 		if strings.HasSuffix(clean, ".webmanifest") {
