@@ -45,33 +45,38 @@ type Frame struct {
 }
 
 type InputParams struct {
-	Type   string  `json:"type"` // click | move | drag | scroll | type | key
-	X      float64 `json:"x,omitempty"`
-	Y      float64 `json:"y,omitempty"`
-	X2     float64 `json:"x2,omitempty"`
-	Y2     float64 `json:"y2,omitempty"`
-	Button int     `json:"button,omitempty"`
-	Clicks int     `json:"clicks,omitempty"`
-	Text   string  `json:"text,omitempty"`
-	Combo  string  `json:"combo,omitempty"`
-	DX     float64 `json:"dx,omitempty"`
-	DY     float64 `json:"dy,omitempty"`
+	Type    string  `json:"type"` // click | move | drag | scroll | type | key
+	X       float64 `json:"x,omitempty"`
+	Y       float64 `json:"y,omitempty"`
+	X2      float64 `json:"x2,omitempty"`
+	Y2      float64 `json:"y2,omitempty"`
+	Button  int     `json:"button,omitempty"`
+	Clicks  int     `json:"clicks,omitempty"`
+	Text    string  `json:"text,omitempty"`
+	Combo   string  `json:"combo,omitempty"`
+	DX      float64 `json:"dx,omitempty"`
+	DY      float64 `json:"dy,omitempty"`
+	StateID string  `json:"state_id,omitempty"`
 }
 
 type WorkerResponse struct {
-	ID         string   `json:"id"`
-	OK         bool     `json:"ok"`
-	Untrusted  bool     `json:"untrusted"`
-	Mode       string   `json:"mode,omitempty"`
-	Display    string   `json:"display,omitempty"`
-	JPEGBase64 string   `json:"jpeg_base64,omitempty"`
-	Width      int      `json:"width,omitempty"`
-	Height     int      `json:"height,omitempty"`
-	X          int      `json:"x,omitempty"`
-	Y          int      `json:"y,omitempty"`
-	Injected   bool     `json:"injected,omitempty"`
-	Keys       []string `json:"keys,omitempty"`
-	Error      string   `json:"error,omitempty"`
+	ID              string         `json:"id"`
+	OK              bool           `json:"ok"`
+	Untrusted       bool           `json:"untrusted"`
+	Mode            string         `json:"mode,omitempty"`
+	Display         string         `json:"display,omitempty"`
+	JPEGBase64      string         `json:"jpeg_base64,omitempty"`
+	Width           int            `json:"width,omitempty"`
+	Height          int            `json:"height,omitempty"`
+	X               int            `json:"x,omitempty"`
+	Y               int            `json:"y,omitempty"`
+	StateID         string         `json:"state_id,omitempty"`
+	ErrorCode       string         `json:"error_code,omitempty"`
+	DisplayGeometry map[string]any `json:"display_geometry,omitempty"`
+	Cursor          map[string]any `json:"cursor,omitempty"`
+	Injected        bool           `json:"injected,omitempty"`
+	Keys            []string       `json:"keys,omitempty"`
+	Error           string         `json:"error,omitempty"`
 }
 
 // Supervisor manages a single-slot optional desktopd child process with a stripped environment,
@@ -538,6 +543,9 @@ func (s *Supervisor) callLocked(ctx context.Context, req map[string]any) (Worker
 			if msg == "" {
 				msg = "desktopd operation failed"
 			}
+			if resp.ErrorCode != "" {
+				return resp, fmt.Errorf("%s: %s", resp.ErrorCode, msg)
+			}
 			return resp, errors.New(msg)
 		}
 		return resp, nil
@@ -689,6 +697,10 @@ func (s *Supervisor) recordAgentPosLocked(ctx context.Context) {
 }
 
 func (s *Supervisor) Click(ctx context.Context, x, y float64, button, clicks int) (WorkerResponse, error) {
+	return s.ClickWithState(ctx, x, y, button, clicks, "")
+}
+
+func (s *Supervisor) ClickWithState(ctx context.Context, x, y float64, button, clicks int, stateID string) (WorkerResponse, error) {
 	s.slotMu.Lock()
 	defer s.slotMu.Unlock()
 	if err := s.ensureStartedLocked(ctx); err != nil {
@@ -697,7 +709,11 @@ func (s *Supervisor) Click(ctx context.Context, x, y float64, button, clicks int
 	if err := s.checkMouseYieldLocked(ctx); err != nil {
 		return WorkerResponse{}, err
 	}
-	resp, err := s.callLocked(ctx, map[string]any{"op": "click", "x": x, "y": y, "button": button, "clicks": clicks})
+	req := map[string]any{"op": "click", "x": x, "y": y, "button": button, "clicks": clicks}
+	if sid := strings.TrimSpace(stateID); sid != "" {
+		req["state_id"] = sid
+	}
+	resp, err := s.callLocked(ctx, req)
 	if err == nil {
 		s.recordAgentPosLocked(ctx)
 	}
@@ -737,30 +753,54 @@ func (s *Supervisor) Drag(ctx context.Context, x1, y1, x2, y2 float64, button in
 }
 
 func (s *Supervisor) Scroll(ctx context.Context, dx, dy float64) (WorkerResponse, error) {
+	return s.ScrollWithState(ctx, dx, dy, "")
+}
+
+func (s *Supervisor) ScrollWithState(ctx context.Context, dx, dy float64, stateID string) (WorkerResponse, error) {
 	s.slotMu.Lock()
 	defer s.slotMu.Unlock()
 	if err := s.ensureStartedLocked(ctx); err != nil {
 		return WorkerResponse{}, err
 	}
-	return s.callLocked(ctx, map[string]any{"op": "scroll", "dx": dx, "dy": dy})
+	req := map[string]any{"op": "scroll", "dx": dx, "dy": dy}
+	if sid := strings.TrimSpace(stateID); sid != "" {
+		req["state_id"] = sid
+	}
+	return s.callLocked(ctx, req)
 }
 
 func (s *Supervisor) Type(ctx context.Context, text string) (WorkerResponse, error) {
+	return s.TypeWithState(ctx, text, "")
+}
+
+func (s *Supervisor) TypeWithState(ctx context.Context, text, stateID string) (WorkerResponse, error) {
 	s.slotMu.Lock()
 	defer s.slotMu.Unlock()
 	if err := s.ensureStartedLocked(ctx); err != nil {
 		return WorkerResponse{}, err
 	}
-	return s.callLocked(ctx, map[string]any{"op": "type", "text": text})
+	req := map[string]any{"op": "type", "text": text}
+	if sid := strings.TrimSpace(stateID); sid != "" {
+		req["state_id"] = sid
+	}
+	return s.callLocked(ctx, req)
 }
 
 func (s *Supervisor) Key(ctx context.Context, combo string) (WorkerResponse, error) {
+	return s.KeyWithState(ctx, combo, "")
+}
+
+func (s *Supervisor) KeyWithState(ctx context.Context, combo, stateID string) (WorkerResponse, error) {
 	s.slotMu.Lock()
 	defer s.slotMu.Unlock()
 	if err := s.ensureStartedLocked(ctx); err != nil {
 		return WorkerResponse{}, err
 	}
-	return s.callLocked(ctx, map[string]any{"op": "key", "combo": combo})
+	req := map[string]any{"op": "key", "combo": combo}
+	if sid := strings.TrimSpace(stateID); sid != "" {
+		req["state_id"] = sid
+	}
+	return s.callLocked(ctx, req)
 }
 
 func (s *Supervisor) Launch(ctx context.Context, app string, args []string) (WorkerResponse, error) {
@@ -783,7 +823,7 @@ func (s *Supervisor) ForwardInput(ctx context.Context, p InputParams) (WorkerRes
 		if clicks <= 0 {
 			clicks = 1
 		}
-		return s.Click(ctx, p.X, p.Y, btn, clicks)
+		return s.ClickWithState(ctx, p.X, p.Y, btn, clicks, p.StateID)
 	case "move":
 		return s.Move(ctx, p.X, p.Y)
 	case "drag":
@@ -793,11 +833,11 @@ func (s *Supervisor) ForwardInput(ctx context.Context, p InputParams) (WorkerRes
 		}
 		return s.Drag(ctx, p.X, p.Y, p.X2, p.Y2, btn)
 	case "scroll":
-		return s.Scroll(ctx, p.DX, p.DY)
+		return s.ScrollWithState(ctx, p.DX, p.DY, p.StateID)
 	case "type":
-		return s.Type(ctx, p.Text)
+		return s.TypeWithState(ctx, p.Text, p.StateID)
 	case "key":
-		return s.Key(ctx, p.Combo)
+		return s.KeyWithState(ctx, p.Combo, p.StateID)
 	default:
 		return WorkerResponse{}, fmt.Errorf("unknown desktop input type %q", p.Type)
 	}

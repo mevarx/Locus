@@ -14,6 +14,7 @@ Invariants enforced:
 """
 
 import base64
+from collections import OrderedDict
 import io
 import json
 import os
@@ -23,7 +24,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import warnings
+
+MAX_RETAINED_STATES = 16
+STATE_TTL_SECONDS = 120.0
 
 
 def _showwarning(message, category, filename, lineno, file=None, line=None):
@@ -211,6 +216,48 @@ class DesktopWorker:
         self._height = 720
         self._xvfb = None
         self._openbox = None
+        self._states = OrderedDict()
+
+    def _prune_states(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        expired = [sid for sid, entry in self._states.items() if now > entry["expires_at"]]
+        for sid in expired:
+            del self._states[sid]
+        while len(self._states) > MAX_RETAINED_STATES:
+            self._states.popitem(last=False)
+
+    def _record_state(self, width, height):
+        now = time.monotonic()
+        state_id = f"s-{uuid.uuid4().hex[:12]}"
+        self._states[state_id] = {
+            "display": self._display,
+            "width": int(width),
+            "height": int(height),
+            "created_at": now,
+            "expires_at": now + STATE_TTL_SECONDS,
+        }
+        self._prune_states(now)
+        geom = {
+            "display": self._display,
+            "width": int(width),
+            "height": int(height),
+            "origin_x": 0,
+            "origin_y": 0,
+            "scale": 1.0,
+        }
+        return state_id, geom
+
+    def _validate_state(self, state_id):
+        if not state_id:
+            return True, "", ""
+        self._prune_states()
+        entry = self._states.get(state_id)
+        if entry is None:
+            return False, "stale_state", f"state_id {state_id!r} is unknown or expired; capture a fresh screenshot"
+        if (entry["display"], entry["width"], entry["height"]) != (self._display, int(self._width), int(self._height)):
+            return False, "stale_state", "display or resolution changed since observation; capture a fresh screenshot"
+        return True, "", ""
 
     def _env(self):
         return _stripped_env(self._display)
@@ -703,6 +750,7 @@ class DesktopWorker:
                         pass
             setattr(self, attr, None)
         self._display = ""
+        self._states.clear()
 
     def handle(self, req):
         req_id = req.get("id", "")
@@ -725,19 +773,41 @@ class DesktopWorker:
 
         if op in ("screenshot", "frame"):
             b64, w, h = self._capture_jpeg(req.get("quality", 70))
-            return {
+            self._width, self._height = int(w), int(h)
+            state_id, geom = self._record_state(self._width, self._height)
+            resp = {
                 "id": req_id,
                 "ok": True,
                 "untrusted": True,
                 "display": self._display,
                 "jpeg_base64": b64,
-                "width": w,
-                "height": h,
+                "width": self._width,
+                "height": self._height,
+                "state_id": state_id,
+                "display_geometry": geom,
             }
+            try:
+                cx, cy = self._get_pointer()
+                resp["cursor"] = {"x": int(cx), "y": int(cy), "included": False}
+            except Exception:
+                pass
+            return resp
 
         if op == "pointer":
             x, y = self._get_pointer()
             return {"id": req_id, "ok": True, "untrusted": False, "x": x, "y": y}
+
+        if op in ("click", "move", "drag", "scroll", "type", "key"):
+            state_id = str(req.get("state_id") or "").strip()
+            valid, err_code, err_msg = self._validate_state(state_id)
+            if not valid:
+                return {
+                    "id": req_id,
+                    "ok": False,
+                    "untrusted": False,
+                    "error_code": err_code,
+                    "error": err_msg,
+                }
 
         if op == "click":
             self._click(req.get("x", 0), req.get("y", 0), int(req.get("button") or 1), max(1, min(3, int(req.get("clicks") or 1))))

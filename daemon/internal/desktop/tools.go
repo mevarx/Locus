@@ -77,15 +77,25 @@ func (t *screenshotTool) Execute(ctx context.Context, _ *store.Bot, _ map[string
 	if err != nil {
 		return runtime.ToolOutput{Untrusted: true}, err
 	}
+	data := map[string]any{
+		"display":        resp.Display,
+		"width":          resp.Width,
+		"height":         resp.Height,
+		"jpeg_base64":    resp.JPEGBase64,
+		"human_takeover": t.sup.IsHumanTakeover(),
+	}
+	if resp.StateID != "" {
+		data["state_id"] = resp.StateID
+	}
+	if resp.DisplayGeometry != nil {
+		data["display_geometry"] = resp.DisplayGeometry
+	}
+	if resp.Cursor != nil {
+		data["cursor"] = resp.Cursor
+	}
 	return runtime.ToolOutput{
 		Untrusted: true,
-		Data: map[string]any{
-			"display":        resp.Display,
-			"width":          resp.Width,
-			"height":         resp.Height,
-			"jpeg_base64":    resp.JPEGBase64,
-			"human_takeover": t.sup.IsHumanTakeover(),
-		},
+		Data:      data,
 	}, nil
 }
 
@@ -110,10 +120,11 @@ func (t *clickTool) InputSchema() any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"x":      map[string]any{"type": "number", "description": "Normalized 0..1 or pixel X coordinate"},
-			"y":      map[string]any{"type": "number", "description": "Normalized 0..1 or pixel Y coordinate"},
-			"button": map[string]any{"type": "integer", "description": "1=left, 2=middle, 3=right"},
-			"clicks": map[string]any{"type": "integer", "description": "Click count (1-3)"},
+			"x":        map[string]any{"type": "number", "description": "Normalized 0..1 or pixel X coordinate"},
+			"y":        map[string]any{"type": "number", "description": "Normalized 0..1 or pixel Y coordinate"},
+			"button":   map[string]any{"type": "integer", "description": "1=left, 2=middle, 3=right"},
+			"clicks":   map[string]any{"type": "integer", "description": "Click count (1-3)"},
+			"state_id": map[string]any{"type": "string", "description": "Optional state_id from the latest desktop.screenshot to guard against stale actions"},
 		},
 		"required": []string{"x", "y"},
 	}
@@ -133,17 +144,28 @@ func (t *clickTool) Execute(ctx context.Context, _ *store.Bot, args map[string]a
 	}
 	x, y := asFloat(args["x"]), asFloat(args["y"])
 	btn, clicks := asInt(args["button"], 1), asInt(args["clicks"], 1)
+	stateID, _ := args["state_id"].(string)
 	if isDryRun(args) {
 		return runtime.ToolOutput{
 			Untrusted: true,
 			Data:      map[string]any{"dry_run": true, "action": "click", "x": x, "y": y, "button": btn, "clicks": clicks},
 		}, nil
 	}
-	_, err := t.sup.Click(ctx, x, y, btn, clicks)
+	resp, err := t.sup.ClickWithState(ctx, x, y, btn, clicks, stateID)
 	if err != nil {
-		return runtime.ToolOutput{Untrusted: true}, err
+		return desktopErrOutput(resp, err)
 	}
 	return runtime.ToolOutput{Untrusted: true, Data: map[string]any{"ok": true}}, nil
+}
+
+func desktopErrOutput(resp WorkerResponse, err error) (runtime.ToolOutput, error) {
+	if resp.ErrorCode != "" {
+		return runtime.ToolOutput{
+			Untrusted: true,
+			Data:      map[string]any{"error_code": resp.ErrorCode},
+		}, err
+	}
+	return runtime.ToolOutput{Untrusted: true}, err
 }
 
 // --- desktop.type ---
@@ -167,7 +189,8 @@ func (t *typeTool) InputSchema() any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"text": map[string]any{"type": "string"},
+			"text":     map[string]any{"type": "string"},
+			"state_id": map[string]any{"type": "string", "description": "Optional state_id from the latest desktop.screenshot to guard against stale actions"},
 		},
 		"required": []string{"text"},
 	}
@@ -181,14 +204,15 @@ func (t *typeTool) Execute(ctx context.Context, _ *store.Bot, args map[string]an
 	if text == "" {
 		return runtime.ToolOutput{Untrusted: true}, errors.New("desktop.type: missing required 'text'")
 	}
+	stateID, _ := args["state_id"].(string)
 	if isDryRun(args) {
 		return runtime.ToolOutput{
 			Untrusted: true,
 			Data:      map[string]any{"dry_run": true, "action": "type", "length": len(text)},
 		}, nil
 	}
-	if _, err := t.sup.Type(ctx, text); err != nil {
-		return runtime.ToolOutput{Untrusted: true}, err
+	if resp, err := t.sup.TypeWithState(ctx, text, stateID); err != nil {
+		return desktopErrOutput(resp, err)
 	}
 	return runtime.ToolOutput{Untrusted: true, Data: map[string]any{"ok": true}}, nil
 }
@@ -214,7 +238,8 @@ func (t *keyTool) InputSchema() any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"combo": map[string]any{"type": "string"},
+			"combo":    map[string]any{"type": "string"},
+			"state_id": map[string]any{"type": "string", "description": "Optional state_id from the latest desktop.screenshot to guard against stale actions"},
 		},
 		"required": []string{"combo"},
 	}
@@ -228,14 +253,15 @@ func (t *keyTool) Execute(ctx context.Context, _ *store.Bot, args map[string]any
 	if strings.TrimSpace(combo) == "" {
 		return runtime.ToolOutput{Untrusted: true}, errors.New("desktop.key: missing required 'combo'")
 	}
+	stateID, _ := args["state_id"].(string)
 	if isDryRun(args) {
 		return runtime.ToolOutput{
 			Untrusted: true,
 			Data:      map[string]any{"dry_run": true, "action": "key", "combo": strings.TrimSpace(combo)},
 		}, nil
 	}
-	if _, err := t.sup.Key(ctx, strings.TrimSpace(combo)); err != nil {
-		return runtime.ToolOutput{Untrusted: true}, err
+	if resp, err := t.sup.KeyWithState(ctx, strings.TrimSpace(combo), stateID); err != nil {
+		return desktopErrOutput(resp, err)
 	}
 	return runtime.ToolOutput{Untrusted: true, Data: map[string]any{"ok": true}}, nil
 }
@@ -261,8 +287,9 @@ func (t *scrollTool) InputSchema() any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"dx": map[string]any{"type": "number"},
-			"dy": map[string]any{"type": "number"},
+			"dx":       map[string]any{"type": "number"},
+			"dy":       map[string]any{"type": "number"},
+			"state_id": map[string]any{"type": "string", "description": "Optional state_id from the latest desktop.screenshot to guard against stale actions"},
 		},
 	}
 }
@@ -271,8 +298,9 @@ func (t *scrollTool) Execute(ctx context.Context, _ *store.Bot, args map[string]
 	if t.sup.IsHumanTakeover() {
 		return runtime.ToolOutput{Untrusted: true}, errHumanTakeover
 	}
-	if _, err := t.sup.Scroll(ctx, asFloat(args["dx"]), asFloat(args["dy"])); err != nil {
-		return runtime.ToolOutput{Untrusted: true}, err
+	stateID, _ := args["state_id"].(string)
+	if resp, err := t.sup.ScrollWithState(ctx, asFloat(args["dx"]), asFloat(args["dy"]), stateID); err != nil {
+		return desktopErrOutput(resp, err)
 	}
 	return runtime.ToolOutput{Untrusted: true, Data: map[string]any{"ok": true}}, nil
 }
