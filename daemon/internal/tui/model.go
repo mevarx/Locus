@@ -1,13 +1,19 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	pulse "github.com/mevarx/Pulse"
+	"github.com/mevarx/Pulse/gfx"
+	"github.com/mevarx/Pulse/term"
+	"github.com/mevarx/Pulse/theme"
 	"github.com/mevarx/locus/daemon/internal/ipc"
 	"github.com/mevarx/locus/daemon/internal/store"
 )
@@ -48,7 +54,7 @@ type ActionErrMsg struct {
 	Err error
 }
 
-type TickMsg time.Time
+type ReconnectTickMsg time.Time
 
 type Model struct {
 	SocketPath  string
@@ -87,21 +93,37 @@ func NewModel(socketPath, threadID, botID string) Model {
 	}
 }
 
-func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.ConnectCmd(), tickCmd())
+func locusTheme() theme.Theme {
+	t := theme.Midnight()
+	t.Name = "locus"
+	t.Label = "Locus AMOLED"
+	t.Tokens.BgBase = theme.MustHex("#000000")
+	t.Tokens.BgSubtle = theme.MustHex("#070707")
+	t.Tokens.BgElevated = theme.MustHex("#0C0C0C")
+	t.Tokens.BgSurface = theme.MustHex("#161616")
+	t.Tokens.Primary = theme.MustHex("#F06019")
+	t.Tokens.BorderFocused = theme.MustHex("#F06019")
+	t.Tokens.Separator = theme.MustHex("#1B1B1B")
+	t.Tokens.Border = theme.MustHex("#242424")
+	return t
 }
 
-func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
-		return TickMsg(t)
-	})
+func (m Model) Init() pulse.Cmd {
+	return pulse.Batch(m.ConnectCmd(), reconnectTickCmd())
 }
 
-func (m Model) ConnectCmd() tea.Cmd {
+func reconnectTickCmd() pulse.Cmd {
+	return func() pulse.Msg {
+		time.Sleep(time.Second)
+		return ReconnectTickMsg(time.Now())
+	}
+}
+
+func (m Model) ConnectCmd() pulse.Cmd {
 	sock := m.SocketPath
 	lastSeq := m.LastSeenSeq
 	threadID := m.ThreadID
-	return func() tea.Msg {
+	return func() pulse.Msg {
 		c, err := ipc.Dial(sock, 2*time.Second)
 		if err != nil {
 			return DisconnectedMsg{Err: err}
@@ -117,8 +139,8 @@ func (m Model) ConnectCmd() tea.Cmd {
 	}
 }
 
-func readNextEnvelopeCmd(c *ipc.Client) tea.Cmd {
-	return func() tea.Msg {
+func readNextEnvelopeCmd(c *ipc.Client) pulse.Cmd {
+	return func() pulse.Msg {
 		env, err := c.NextEnvelope()
 		if err != nil {
 			return DisconnectedMsg{Err: err}
@@ -127,8 +149,8 @@ func readNextEnvelopeCmd(c *ipc.Client) tea.Cmd {
 	}
 }
 
-func sendFrameCmd(c *ipc.Client, kind string, payload any) tea.Cmd {
-	return func() tea.Msg {
+func sendFrameCmd(c *ipc.Client, kind string, payload any) pulse.Cmd {
+	return func() pulse.Msg {
 		if c == nil {
 			return DisconnectedMsg{Err: fmt.Errorf("not connected")}
 		}
@@ -143,18 +165,28 @@ func (m Model) Client() *ipc.Client {
 	return m.client
 }
 
-func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m Model) Update(msg pulse.Msg, ctx pulse.FrameContext) (pulse.Model, pulse.Cmd) {
+	if ctx.Width > 0 {
+		m.width = ctx.Width
+	}
+	if ctx.Height > 0 {
+		m.height = ctx.Height
+	}
+
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
+	case pulse.ResizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
 
-	case TickMsg:
+	case ReconnectTickMsg:
 		if !m.Connected {
-			return m, tea.Batch(m.ConnectCmd(), tickCmd())
+			return m, pulse.Batch(m.ConnectCmd(), reconnectTickCmd())
 		}
-		return m, tickCmd()
+		return m, reconnectTickCmd()
+
+	case pulse.TickMsg:
+		return m, nil
 
 	case ConnectedMsg:
 		if m.client != nil && m.client != msg.Client {
@@ -189,16 +221,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyCtrlC:
+	case pulse.PasteMsg:
+		if m.ActiveTab == TabChat && msg.Text != "" {
+			m.Input += msg.Text
+		}
+		return m, nil
+
+	case pulse.KeyMsg:
+		if msg.Mod.Has(term.ModCtrl) && (msg.Rune == 'c' || msg.Rune == 'C') {
 			if m.client != nil {
 				_ = m.client.Close()
 			}
-			return m, tea.Quit
-		case tea.KeyCtrlR:
+			return m, pulse.Quit()
+		}
+		if msg.Mod.Has(term.ModCtrl) && (msg.Rune == 'r' || msg.Rune == 'R') {
 			return m, m.ConnectCmd()
-		case tea.KeyTab:
+		}
+		if msg.Key == term.KeyTab || msg.Key == term.KeyBackTab {
 			if m.ActiveTab == TabChat {
 				m.ActiveTab = TabApprovals
 			} else {
@@ -208,37 +247,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.ActiveTab == TabApprovals {
-			switch msg.String() {
-			case "q":
+			switch {
+			case msg.String() == "q":
 				if m.client != nil {
 					_ = m.client.Close()
 				}
-				return m, tea.Quit
-			case "r":
+				return m, pulse.Quit()
+			case msg.String() == "r":
 				return m, m.ConnectCmd()
-			case "j", "down":
+			case msg.String() == "j" || msg.Key == term.KeyDown:
 				if m.SelectedIdx < len(m.Approvals)-1 {
 					m.SelectedIdx++
 				}
 				return m, nil
-			case "k", "up":
+			case msg.String() == "k" || msg.Key == term.KeyUp:
 				if m.SelectedIdx > 0 {
 					m.SelectedIdx--
 				}
 				return m, nil
-			case "a":
+			case msg.String() == "a":
 				return m.decideSelected(store.DecisionAllowOnce)
-			case "A":
+			case msg.String() == "A":
 				return m.decideSelected(store.DecisionAlwaysAllow)
-			case "x":
+			case msg.String() == "x":
 				return m.decideSelected(store.DecisionReject)
 			}
 			return m, nil
 		}
 
 		// TabChat input handling.
-		switch msg.Type {
-		case tea.KeyEnter:
+		switch msg.Key {
+		case term.KeyEnter:
 			text := strings.TrimSpace(m.Input)
 			if text == "" {
 				return m, nil
@@ -255,24 +294,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"bot_id":    m.BotID,
 				"text":      text,
 			})
-		case tea.KeyBackspace, tea.KeyDelete:
+		case term.KeyBackspace, term.KeyDelete:
 			if len(m.Input) > 0 {
 				r := []rune(m.Input)
 				m.Input = string(r[:len(r)-1])
 			}
 			return m, nil
-		case tea.KeySpace:
-			m.Input += " "
-			return m, nil
-		case tea.KeyRunes:
-			m.Input += string(msg.Runes)
+		case term.KeyRune:
+			if !msg.Mod.Has(term.ModCtrl) && !msg.Mod.Has(term.ModAlt) && msg.Rune != 0 {
+				m.Input += string(msg.Rune)
+			}
 			return m, nil
 		}
 	}
 	return m, nil
 }
 
-func (m Model) decideSelected(decision string) (tea.Model, tea.Cmd) {
+func (m Model) decideSelected(decision string) (pulse.Model, pulse.Cmd) {
 	if len(m.Approvals) == 0 || m.SelectedIdx < 0 || m.SelectedIdx >= len(m.Approvals) {
 		return m, nil
 	}
@@ -449,55 +487,113 @@ func (m *Model) appendActivity(seq int64, kind string, payload json.RawMessage) 
 	}
 }
 
-func (m Model) View() string {
-	statusBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10")).Render("CONNECTED")
-	if !m.Connected {
-		statusBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("9")).Render("DISCONNECTED")
+func (m Model) View(ctx pulse.FrameContext) pulse.View {
+	w := ctx.Width
+	if w <= 0 {
+		w = max(m.width, 80)
 	}
-	tabChat := "Chat & Activity"
-	tabAppr := fmt.Sprintf("Approvals (%d)", len(m.Approvals))
-	if m.ActiveTab == TabChat {
-		tabChat = lipgloss.NewStyle().Bold(true).Underline(true).Render(tabChat)
+	h := ctx.Height
+	if h <= 0 {
+		h = max(m.height, 24)
+	}
+
+	th := ctx.Theme
+	if th.Name == "" {
+		th = locusTheme()
+	}
+
+	bg := ctx.Color(th.Tokens.BgBase)
+	base := gfx.Style{Fg: ctx.Color(th.Tokens.FgBase), Bg: bg}
+	dim := gfx.Style{Fg: ctx.Color(th.Tokens.FgSubtle), Bg: bg}
+	muted := gfx.Style{Fg: ctx.Color(th.Tokens.FgMuted), Bg: bg}
+	accent := gfx.Style{Fg: ctx.Color(th.Tokens.Primary), Bg: bg, Attrs: gfx.AttrBold}
+	okSt := gfx.Style{Fg: ctx.Color(th.Tokens.Success), Bg: bg, Attrs: gfx.AttrBold}
+	errSt := gfx.Style{Fg: ctx.Color(th.Tokens.Error), Bg: bg, Attrs: gfx.AttrBold}
+	activeTabSt := gfx.Style{Fg: ctx.Color(th.Tokens.FgBase), Bg: bg, Attrs: gfx.AttrBold | gfx.AttrUnderline}
+	sepSt := gfx.Style{Fg: ctx.Color(th.Tokens.Border), Bg: bg}
+
+	buf := gfx.NewBuffer(w, h)
+	buf.Clear(base)
+
+	y := 0
+	x := 0
+	x += buf.WriteString(x, y, "LOCUS TUI", accent)
+	x += buf.WriteString(x, y, " | ", muted)
+	if m.Connected {
+		x += buf.WriteString(x, y, "CONNECTED", okSt)
 	} else {
-		tabAppr = lipgloss.NewStyle().Bold(true).Underline(true).Render(tabAppr)
+		x += buf.WriteString(x, y, "DISCONNECTED", errSt)
+	}
+	x += buf.WriteString(x, y, fmt.Sprintf(" | bot=%s | thread=%s | seq=%d | ", m.BotID, m.ThreadID, m.LastSeenSeq), dim)
+
+	chatSt := dim
+	apprSt := dim
+	if m.ActiveTab == TabChat {
+		chatSt = activeTabSt
+	} else {
+		apprSt = activeTabSt
+	}
+	x += buf.WriteString(x, y, "Chat & Activity", chatSt)
+	x += buf.WriteString(x, y, " | ", muted)
+	buf.WriteString(x, y, fmt.Sprintf("Approvals (%d)", len(m.Approvals)), apprSt)
+	y++
+
+	ruleW := min(max(w, 60), 120)
+	if y < h {
+		buf.WriteString(0, y, strings.Repeat("─", min(ruleW, w)), sepSt)
+		y++
 	}
 
-	var b strings.Builder
-	header := fmt.Sprintf("LOCUS TUI | %s | bot=%s | thread=%s | seq=%d | %s | %s",
-		statusBadge, m.BotID, m.ThreadID, m.LastSeenSeq, tabChat, tabAppr)
-	b.WriteString(header + "\n")
-	b.WriteString(strings.Repeat("-", min(max(m.width, 60), 120)) + "\n")
+	writeLine := func(text string, st gfx.Style) {
+		if y >= h {
+			return
+		}
+		buf.WriteString(0, y, text, st)
+		y++
+	}
 
 	if m.ActiveTab == TabChat {
-		b.WriteString("Messages:\n")
+		writeLine("Messages:", accent)
 		if len(m.Messages) == 0 {
-			b.WriteString("  (no messages yet)\n")
+			writeLine("  (no messages yet)", muted)
 		} else {
 			start := max(0, len(m.Messages)-10)
 			for _, msg := range m.Messages[start:] {
-				b.WriteString(fmt.Sprintf("  [%s] %s\n", msg.Role, msg.Content))
+				st := base
+				if msg.Role == "assistant" {
+					st = dim
+				}
+				writeLine(fmt.Sprintf("  [%s] %s", msg.Role, msg.Content), st)
 			}
 		}
-		b.WriteString("\nActivity:\n")
+		y++
+		writeLine("Activity:", accent)
 		if len(m.Activities) == 0 {
-			b.WriteString("  (waiting for events)\n")
+			writeLine("  (waiting for events)", muted)
 		} else {
 			start := max(0, len(m.Activities)-10)
 			for _, act := range m.Activities[start:] {
-				b.WriteString("  " + act + "\n")
+				st := dim
+				if strings.Contains(act, "[TAINTED]") {
+					st = errSt
+				}
+				writeLine("  "+act, st)
 			}
 		}
-		b.WriteString("\n> " + m.Input + "_\n")
-		b.WriteString("[Enter: send | Tab: approvals | Ctrl+R: reconnect | Ctrl+C: quit]\n")
+		y++
+		writeLine("> "+m.Input+"_", base)
+		writeLine("[Enter: send | Tab: approvals | Ctrl+R: reconnect | Ctrl+C: quit]", muted)
 	} else {
-		b.WriteString("Pending Approvals:\n")
+		writeLine("Pending Approvals:", accent)
 		if len(m.Approvals) == 0 {
-			b.WriteString("  (no pending approvals)\n")
+			writeLine("  (no pending approvals)", muted)
 		} else {
 			for i, ap := range m.Approvals {
 				cursor := "  "
+				rowSt := base
 				if i == m.SelectedIdx {
 					cursor = "> "
+					rowSt = accent
 				}
 				taint := ""
 				if ap.Tainted {
@@ -510,24 +606,53 @@ func (m Model) View() string {
 						review += fmt.Sprintf(" (%s)", *ap.ReviewNote)
 					}
 				}
-				b.WriteString(fmt.Sprintf("%s%s tool=%s task=%s step=%d%s%s\n", cursor, ap.ID, ap.ToolName, ap.TaskID, ap.StepIndex, taint, review))
-				b.WriteString(fmt.Sprintf("     args: %s\n", ap.ArgsJSON))
+				writeLine(fmt.Sprintf("%s%s tool=%s task=%s step=%d%s%s", cursor, ap.ID, ap.ToolName, ap.TaskID, ap.StepIndex, taint, review), rowSt)
+				writeLine(fmt.Sprintf("     args: %s", ap.ArgsJSON), dim)
 				if ap.DiffStat != "" {
-					b.WriteString(fmt.Sprintf("     diff: %s\n", strings.ReplaceAll(ap.DiffStat, "\n", " | ")))
+					writeLine(fmt.Sprintf("     diff: %s", strings.ReplaceAll(ap.DiffStat, "\n", " | ")), dim)
 				}
 			}
 		}
-		b.WriteString("\n[j/k: select | a: allow_once | A: always_allow | x: reject | Tab: chat | r: reconnect | q: quit]\n")
+		y++
+		writeLine("[j/k: select | a: allow_once | A: always_allow | x: reject | Tab: chat | r: reconnect | q: quit]", muted)
 	}
 
-	if m.LastError != "" {
-		b.WriteString("ERR: " + m.LastError + "\n")
+	if m.LastError != "" && y < h {
+		writeLine("ERR: "+m.LastError, errSt)
 	}
-	return b.String()
+
+	return pulse.View{
+		Root:           buf,
+		AltScreen:      true,
+		BracketedPaste: true,
+		CursorVisible:  false,
+		Background:     th.Tokens.BgBase,
+	}
+}
+
+// PlainView renders the current frame as plain text (useful for tests and diagnostics).
+func (m Model) PlainView() string {
+	ctx := pulse.FrameContext{
+		Theme:  locusTheme(),
+		Width:  max(m.width, 100),
+		Height: max(m.height, 30),
+	}
+	v := m.View(ctx)
+	if v.Root == nil {
+		return ""
+	}
+	return v.Root.PlainText()
 }
 
 func Run(socketPath, threadID, botID string) error {
-	p := tea.NewProgram(NewModel(socketPath, threadID, botID), tea.WithAltScreen())
-	_, err := p.Run()
-	return err
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	p := pulse.NewProgram(
+		NewModel(socketPath, threadID, botID),
+		pulse.WithTheme(locusTheme()),
+		pulse.WithSyncOutput(true),
+		pulse.WithTrueColor(true),
+	)
+	return p.Run(ctx)
 }

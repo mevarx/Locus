@@ -12,17 +12,18 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	pulse "github.com/mevarx/Pulse"
+	"github.com/mevarx/Pulse/term"
 	"github.com/mevarx/locus/daemon/internal/store"
 	"github.com/mevarx/locus/daemon/internal/tui"
 )
 
-func execCmdWithTimeout(t *testing.T, cmd tea.Cmd, timeout time.Duration) tea.Msg {
+func execCmdWithTimeout(t *testing.T, cmd pulse.Cmd, timeout time.Duration) pulse.Msg {
 	t.Helper()
 	if cmd == nil {
-		t.Fatalf("execCmdWithTimeout called with nil tea.Cmd")
+		t.Fatalf("execCmdWithTimeout called with nil pulse.Cmd")
 	}
-	ch := make(chan tea.Msg, 1)
+	ch := make(chan pulse.Msg, 1)
 	go func() {
 		ch <- cmd()
 	}()
@@ -35,13 +36,14 @@ func execCmdWithTimeout(t *testing.T, cmd tea.Cmd, timeout time.Duration) tea.Ms
 	}
 }
 
-func pumpTUIUntil(t *testing.T, m *tui.Model, nextCmd tea.Cmd, timeout time.Duration, pred func(tui.Model) bool) {
+func pumpTUIUntil(t *testing.T, m *tui.Model, nextCmd pulse.Cmd, timeout time.Duration, pred func(tui.Model) bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	cmd := nextCmd
+	ctx := pulse.FrameContext{Width: 100, Height: 30}
 	for !pred(*m) {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for TUI condition; state:\n%s", m.View())
+			t.Fatalf("timed out waiting for TUI condition; state:\n%s", m.PlainView())
 		}
 		if cmd == nil {
 			time.Sleep(15 * time.Millisecond)
@@ -49,7 +51,7 @@ func pumpTUIUntil(t *testing.T, m *tui.Model, nextCmd tea.Cmd, timeout time.Dura
 		}
 		rem := time.Until(deadline)
 		msg := execCmdWithTimeout(t, cmd, rem)
-		updated, newCmd := m.Update(msg)
+		updated, newCmd := m.Update(msg, ctx)
 		*m = updated.(tui.Model)
 		cmd = newCmd
 	}
@@ -134,23 +136,24 @@ func TestMilestone1Gate(t *testing.T) {
 	daemon1 := startDaemon(t, binPath, dbPath, sockPath, wsRoot, canary)
 
 	// 5. Connect tui.Model, send sync.request, type message + Enter.
+	fctx := pulse.FrameContext{Width: 100, Height: 30}
 	m := tui.NewModel(sockPath, "gate-thread", store.DefaultBotID)
 	connMsg := execCmdWithTimeout(t, m.ConnectCmd(), 3*time.Second)
-	updated, readCmd := m.Update(connMsg)
+	updated, readCmd := m.Update(connMsg, fctx)
 	m = updated.(tui.Model)
 	if !m.Connected {
-		t.Fatalf("expected TUI connected, view:\n%s", m.View())
+		t.Fatalf("expected TUI connected, view:\n%s", m.PlainView())
 	}
 
 	for _, r := range "run gate" {
-		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		updated, _ = m.Update(pulse.KeyMsg{KeyEvent: term.KeyEvent{Key: term.KeyRune, Rune: r}}, fctx)
 		m = updated.(tui.Model)
 	}
-	updated, sendCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, sendCmd := m.Update(pulse.KeyMsg{KeyEvent: term.KeyEvent{Key: term.KeyEnter}}, fctx)
 	m = updated.(tui.Model)
 	if sendCmd != nil {
 		if msg := execCmdWithTimeout(t, sendCmd, 3*time.Second); msg != nil {
-			updated, _ = m.Update(msg)
+			updated, _ = m.Update(msg, fctx)
 			m = updated.(tui.Model)
 		}
 	}
@@ -198,35 +201,35 @@ func TestMilestone1Gate(t *testing.T) {
 	}()
 
 	// 9. Reconnect tui.Model (sync.request with last_seen_seq), switch to Approvals tab, press 'a'.
-	updated, _ = m.Update(tui.DisconnectedMsg{})
+	updated, _ = m.Update(tui.DisconnectedMsg{}, fctx)
 	m = updated.(tui.Model)
 	connMsg2 := execCmdWithTimeout(t, m.ConnectCmd(), 3*time.Second)
-	updated, readCmd2 := m.Update(connMsg2)
+	updated, readCmd2 := m.Update(connMsg2, fctx)
 	m = updated.(tui.Model)
 	if !m.Connected {
-		t.Fatalf("expected TUI reconnected after restart, view:\n%s", m.View())
+		t.Fatalf("expected TUI reconnected after restart, view:\n%s", m.PlainView())
 	}
 
 	// Read sync.catchup so pending approvals are repopulated from restarted daemon.
 	catchupMsg := execCmdWithTimeout(t, readCmd2, 3*time.Second)
-	updated, readCmd2 = m.Update(catchupMsg)
+	updated, readCmd2 = m.Update(catchupMsg, fctx)
 	m = updated.(tui.Model)
 	if len(m.Approvals) != 1 {
 		t.Fatalf("expected 1 pending approval after restart sync.catchup, got %+v", m.Approvals)
 	}
 
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	updated, _ = m.Update(pulse.KeyMsg{KeyEvent: term.KeyEvent{Key: term.KeyTab}}, fctx)
 	m = updated.(tui.Model)
 	if m.ActiveTab != tui.TabApprovals {
 		t.Fatalf("expected TabApprovals")
 	}
-	updated, approveCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	updated, approveCmd := m.Update(pulse.KeyMsg{KeyEvent: term.KeyEvent{Key: term.KeyRune, Rune: 'a'}}, fctx)
 	m = updated.(tui.Model)
 	if approveCmd == nil {
 		t.Fatalf("expected approve command on key 'a'")
 	}
 	if msg := execCmdWithTimeout(t, approveCmd, 3*time.Second); msg != nil {
-		updated, _ = m.Update(msg)
+		updated, _ = m.Update(msg, fctx)
 		m = updated.(tui.Model)
 	}
 
